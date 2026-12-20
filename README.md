@@ -1,7 +1,5 @@
 # Ti Kloud Console
 
-**English** | [Français](README.fr.md)
-
 **`console.tikloud.org`** is the planned Ti Kloud web application where
 customers manage their **organizations, members, projects and PaaS resources**.
 
@@ -41,8 +39,9 @@ release. Billing is a later phase.
 6. Follow asynchronous operations, failures and audit activity.
 7. Add billing, plans and invoices in a later phase.
 
-The customer-facing language defaults to French and can switch to English. All
-user-facing strings, emails and product docs are designed for both languages.
+The customer-facing language defaults to French and can switch to English. UI
+strings and emails are designed for both languages; repository documentation is
+maintained in English.
 
 ## High-level architecture
 
@@ -73,7 +72,7 @@ See [`docs/architecture.md`](docs/architecture.md).
 
 | Document | Contents |
 |---|---|
-| [`docs/product-scope.md`](docs/product-scope.md) · [Français](docs/product-scope.fr.md) | Users, workflows, MVP scope, billing-later boundary and non-goals |
+| [`docs/product-scope.md`](docs/product-scope.md) | Users, workflows, MVP scope, billing-later boundary and non-goals |
 | [`docs/architecture.md`](docs/architecture.md) | Console, control plane, OpenStack, identity and runtime boundaries |
 | [`docs/authentication-security.md`](docs/authentication-security.md) | Ti Kloud accounts, sessions, CSRF, org roles, encryption, audit and threat model |
 | [`docs/data-model.md`](docs/data-model.md) | Toasty entities for accounts, organizations, projects, resources, operations, usage and later billing |

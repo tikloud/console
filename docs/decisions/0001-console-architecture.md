@@ -36,7 +36,8 @@ foundation. Product direction, tenancy and bilingual scope are recorded in
    - Toasty persistence (PostgreSQL production; SQLite dev/tests).
    - Tokio tasks for email jobs, operation polling/refresh and cleanup.
 5. **Bilingual customer experience.** French default with English available;
-   UI, emails and customer-facing docs designed for both languages.
+   UI, emails and public/customer-facing content designed for both languages;
+   repository documentation is maintained in English.
 6. **Control-plane boundary explicit.** Repo/deployment split is decided during
    implementation; a first slice may co-locate control-plane modules behind a
    dedicated API boundary, but UI never talks to OpenStack directly.

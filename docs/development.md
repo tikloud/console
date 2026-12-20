@@ -174,8 +174,8 @@ auto-merged.
   are summarized from `tikloud/tikloud`.
 - Public product facts (catalog, pricing, availability, legal wording) must be
   updated in global docs first, then Console/landing copy.
-- Customer-facing docs/UI/emails are bilingual French/English; engineering docs
-  may be English-first.
+- Customer-facing UI/emails/public copy are bilingual French/English;
+  repository documentation is maintained in English.
 - Update this documentation when the compatibility spike or implementation
   changes an assumption.
 

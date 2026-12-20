@@ -1,7 +1,5 @@
 # Product scope
 
-[Français](product-scope.fr.md) | **English**
-
 ## Purpose
 
 `console.tikloud.org` is the Ti Kloud customer web application. Ti Kloud is a
