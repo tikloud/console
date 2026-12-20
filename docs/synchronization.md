@@ -1,169 +1,133 @@
 # Operations and synchronization
 
-## Scope
+## Architecture boundary
 
-The Console does not provision OpenStack resources itself. It submits
-intent-level actions to the Ti Kloud control plane and presents durable
-operations and project/resource projections. The control plane owns the actual
-provisioning workflow, OpenStack calls, quota enforcement and reconciliation.
-
-Console background work covers:
-
-- refreshing active operations/resource projections from the control plane;
-- email delivery/retries for verification, invitations and password reset;
-- expiry cleanup for sessions, invitations and reset/verification tokens;
-- optional projection refresh for project lists/overview;
-- audit/retention maintenance.
-
-Long-running resource provisioning is **not** a Console worker responsibility.
+- **Topcoat Console web app:** submits intent-level actions to the Axum REST API
+  and renders operation/resource DTOs. It does not run provisioning workers or
+  call OpenStack.
+- **Axum REST API services:** create durable operations, orchestrate
+  provisioning with Rust OpenStack clients, persist state through Toasty, run
+  background workers and return operation status to Topcoat/public API clients.
 
 ## Operation lifecycle
 
 ```text
-User action in Console
+Customer action in Topcoat
+   │  CSRF/Origin checked, browser session resolved
+   ▼
+Topcoat server → Axum REST API (service auth + actor/org/project + idempotency key)
    │
    ▼
-Console validates session/CSRF/role context
-   │  POST to control-plane API (with actor/org/project context)
+Axum creates operation + provisioning job in Toasty/PostgreSQL
+   │  returns 202 + operation DTO/request ID
    ▼
-Control plane creates operation and returns 202 + operation ID
-   │
+Topcoat redirects/renders operation page
+   │  polls/refreshes Axum operation endpoint (server-driven updates if available)
    ▼
-Console stores/caches operation view and redirects/returns it
-   │
+Axum worker provisions via OpenStack / polls provider until terminal state
+   │  updates operation events, resource, usage, audit in Toasty
    ▼
-Console worker polls control plane (or receives status via API)
-   │  backoff: fast while active, capped interval, timeout
-   ▼
-Terminal state → refresh affected resource/project projection, update UI/audit
+Topcoat renders terminal state/error/request ID
 ```
 
 ### Submission path
 
-1. Web layer authenticates session and verifies CSRF/Origin for mutations.
-2. Domain layer builds a constrained control-plane request including account ID,
-   organization ID, project ID and intended action; never passes an
-   unrestricted superuser context.
-3. Control plane validates authorization/quota, creates operation, returns
-   operation ID/state and request ID.
-4. Console records the operation mapping (or reads it through control plane),
-   marks resource view pending and returns/redirects to the operation page.
-5. If control plane rejects synchronously, Console shows the safe error and
-   does not create a fake success operation. If a failure occurs after
-   acceptance, it is shown on the operation timeline.
+1. Topcoat authenticates browser session, validates CSRF/Origin and form input.
+2. Topcoat calls the Axum REST API endpoint with service authentication, acting
+   account ID, active organization/project context and an idempotency key.
+3. Axum validates the actor's current roles/tenancy, quotas and request.
+4. For accepted async work, Axum creates an operation + job transactionally and
+   returns `202` with operation DTO.
+5. Topcoat renders/redirects. Synchronous validation/authorization failures
+   return an error DTO; Topcoat shows a localized error and does not fake an
+   operation.
 
 ### Polling and timeouts
 
-- Poll intervals start short (e.g. 1–2s) and back off to a capped interval
-  (e.g. 15–30s) for long provisioning; tunable per operation kind.
-- Polling stops on terminal state, timeout or when the operation is older than
-  the retention/reconciliation window.
-- Timeout marks the Console view as `timed_out`/unknown with last known state;
-  it must not report provisioning failure when control plane may still be
-  working. The UI says the state could not be confirmed and offers refresh.
-- Control plane remains authoritative; Console can always refresh detail on
-  demand.
+- Axum owns operation status and polling/refresh; Topcoat polls the Axum REST
+  endpoint (or receives future push/SSE events) to refresh its operation page.
+- Provisioning polling/retries run inside Axum workers, not in Topcoat.
+- Topcoat displays terminal states, last updated time and errors. If Axum cannot
+  confirm status, Topcoat shows last known state + retry—not a fake success or
+  failure.
+- Idempotency keys prevent duplicate operations if Topcoat retries a create
+  request.
 
-## Control-plane API client behavior
+## Axum API persistence and workers
 
-- Typed request/response DTOs; versioned API base URL from config.
-- Service-to-service authentication (architecture decision) plus end-user
-  context, with short timeouts, bounded retries for idempotent reads and no
-  blind retries for create/mutate calls.
-- Idempotency keys generated by Console for provisioning/create requests so a
-  network retry does not create duplicate resources when control plane supports
-  them.
-- Error mapping preserves control-plane error code, safe message and request ID.
-- Circuit breaker/backoff when control plane is unavailable; pages show an
-  honest degraded state rather than empty lists as “no resources”.
+- Toasty/PostgreSQL is authoritative for accounts, organizations, memberships,
+  invitations, projects, quotas, resources, operations, operation events,
+  usage, audit and encrypted OpenStack service credentials.
+- Provisioning/orchestration workers use Rust OpenStack clients with per-project
+  service credentials. They create/advance operation events and reconcile
+  provider state.
+- Operation events are append-only; resources/quotas/usage updates happen in
+  transactions with operation transitions where possible.
+- Worker jobs are lease-based/idempotent; restarts/crashes do not lose accepted
+  operations. Terminal OpenStack states drive completion; timeouts are labelled
+  as unable-to-confirm rather than provider failure.
 
-## Projections and refresh
+## Topcoat web app responsibilities
 
-### Project/organization lists
+Topcoat has no domain database or provisioning worker. Its server-side code:
 
-- Organization/project membership is security-sensitive; do not trust stale
-  cached membership for authorization. Console either queries authoritative
-  identity/tenancy or revalidates access on each request/sensitive action.
-- Display-only summaries (name, slug, role label) may be cached briefly to
-  render navigation, with invalidation on membership changes.
-
-### Resource lists/detail
-
-- Resource projections are disposable and scoped by organization/project.
-- List pages show cached/projection data with freshness; detail/actions may force
-  a control-plane refresh.
-- On mutation acceptance, affected resource/operation views are refreshed via
-  polling; no direct modification from the action response beyond state
-  returned by control plane.
-- Failed refresh keeps prior data marked stale and surfaces the error/request ID.
-
-### Usage/quotas
-
-- Quota limits and usage summaries are read from control plane; cached briefly
-  if needed. Before billing exists, clearly label estimates/current-period
-  figures and avoid currency/rated amounts.
-- A quota refusal from control plane is displayed with the relevant quota and
-  current usage when the API provides it.
+- resolves browser sessions and calls Axum with the correct actor/tenant context;
+- renders operation lists/details from Axum DTOs;
+- polls/refreshes Axum endpoints for active operations and resource lists;
+- maps API error codes/request IDs into localized French/English messages;
+- may keep a minimal browser-session store if the chosen session mechanism
+  requires cleanup/expiry; it never caches authoritative roles/quotas beyond a
+  request except short-lived UI display context revalidated for sensitive
+  actions.
 
 ## Email and token workflows
 
-Email delivery must not block request handling:
+Email belongs to the Axum identity/platform API and its workers:
 
-- Verification, password reset and invitation emails are enqueued as jobs with
-  recipient/template/locale/expiry/token reference.
-- Jobs retry transient provider failures with backoff; permanent failures are
-  recorded and visible to operators, never silently dropped.
-- Tokens are single-use/expiring and stored hashed; resend creates a new token
-  and invalidates/replaces the prior one according to policy.
-- Rate limits prevent email bombing and account enumeration.
-- Both French and English templates are rendered based on recipient/account
-  locale; links use `https://console.tikloud.org`.
+- Verification, password reset, invitation and operation emails are queued by
+  Axum jobs with recipient locale/template/token reference.
+- Tokens are single-use/expiring and stored hashed in Toasty; links point to
+  Topcoat pages on `https://console.tikloud.org`, which submit the token to the
+  Axum REST API for validation.
+- Rate limits prevent email bombing; provider failures retry with backoff and
+  operator-visible errors.
+- Bilingual French/English templates render from the same API-triggered flow.
 
-## Jobs and leases (Console-local)
+## Projection and refresh behavior
 
-- A Toasty-backed job/run table coordinates email sends, cleanup and operation
-  polling. Jobs carry tenant/account scope and idempotency keys.
-- Workers claim via lease (`lease_owner`, `lease_expires_at`) and guarded
-  updates; expired leases can be reclaimed.
-- All jobs are idempotent/retry-safe: email send dedupe by job/token, cleanup
-  safe to repeat, polling read-only.
-- Console-local jobs do not replace control-plane provisioning state; they only
-  deliver/refresh/display it.
+- Topcoat pages fetch current data from Axum REST endpoints on navigation; Axum
+  may cache/provider-refresh internally and return freshness metadata.
+- No separate Topcoat projection database is maintained. If Topcoat caches a
+  response briefly in memory/HTTP cache, it must respect tenant/locale and
+  sensitive headers, and authorization is always revalidated by Axum.
+- After mutation, Topcoat refreshes the affected API resource/operation rather
+  than synthesizing new authoritative state. Optimistic UI text is limited to
+  “request submitted” with the returned operation ID.
 
-## Multi-instance behavior
+## Retries and degradation
 
-Console replicas can share PostgreSQL:
-
-- claim jobs through DB leases; no in-memory state required for correctness;
-- poll work can be coalesced per operation to avoid N replicas polling the same
-  operation aggressively (DB lease or control-plane short cache);
-- email delivery exactly-once is impossible; use provider idempotency where
-  possible and design templates/tokens to tolerate rare duplicate delivery;
-- session lookups read shared store, so sticky sessions are unnecessary.
-
-SQLite is single-process only.
-
-## Failure handling
-
-| Failure | Behavior |
+| Failure | Topcoat behavior |
 |---|---|
-| Control plane unavailable | Page shows degraded notice with retry; no fake empty states; actions return 503/502 |
-| Poll timeout | Show last known state + “could not confirm”, offer refresh; do not claim failure |
-| Email provider down | Job backs off; invitation/reset can be resent after recovery; operator alert/log |
-| Worker crash | Lease expires, another worker reclaims; idempotent job |
-| Stale role/session | Sensitive action revalidates with authority; deny and refresh navigation |
-| Billing page before phase | Feature hidden; direct URL returns not-found/not available, not fake data |
+| Axum API unavailable | Localized service-unavailable page/retry; do not present empty data as “no resources” |
+| API 401/session revoked | Clear local browser session and redirect to sign-in |
+| API 403/404 | Localized forbidden/not-found without leaking cross-tenant existence |
+| API 429 | Show retry hint/message |
+| Operation timeout | Show last known state/request ID and refresh | 
+| Email provider down | Axum job retries; Topcoat shows “email queued/not sent” only per API status |
 
 ## Observability
 
-Metrics/logs: operation polling lag/outcomes, control-plane error classes,
-email job outcomes, cleanup counts, projection refresh durations. Include
-organization/project/operation IDs and request IDs; exclude tokens, emails
-content beyond necessary operational metadata, and secrets.
+- Topcoat propagates a Console request/correlation ID to Axum; both log it.
+- Axum stores operation/provider request IDs and exposes safe IDs in DTOs for
+  support/error messages.
+- No passwords, browser cookies, CSRF tokens, invitation/reset tokens, API
+  service credentials or OpenStack tokens in logs/traces/metrics.
+- Metrics: Topcoat page/API-call latency/errors, Axum API latency/error classes,
+  operation duration/outcomes, worker queue/lease health, email job outcomes.
 
 ## Deferred
 
-- WebSocket/SSE live updates from control plane (initial UI can poll/refresh).
-- Billing usage aggregation/rating jobs.
-- Organization usage exports/scheduled reports.
+- Server-sent events/WebSocket operation updates from Axum to Topcoat.
+- Billing usage aggregation/rating workers.
+- Public API polling/webhooks for customer automation.
 - Cross-region replication.

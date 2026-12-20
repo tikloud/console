@@ -142,7 +142,7 @@ fake sample data as if real.
 1. Server renders form with labels, help text, current values and CSRF hidden
    token; French/English copy.
 2. Client-side validation may assist; server always validates.
-3. Mutation submits to Console BFF → domain → control plane.
+3. Mutation submits from the Topcoat web app server-side to the Axum REST API.
 4. Success redirects to target/operation page with flash message. Validation
    error re-renders form with input preserved (never passwords/tokens); upstream
    error shows safe message/request ID.

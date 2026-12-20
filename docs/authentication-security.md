@@ -1,199 +1,198 @@
 # Authentication and security
 
+## Architecture boundary
+
+- **Topcoat (Console web app, `console.tikloud.org`)** owns the browser
+  experience: login/sign-up pages, opaque browser session cookie, CSRF/Origin
+  protection, localized UI and server-side calls to the REST API.
+- **Axum REST API services** own customer identity data (accounts, password
+  hashes, verification/reset tokens), organizations, memberships, roles,
+  projects, resources, operations, audit and encrypted OpenStack service
+  credentials. They persist through Toasty/PostgreSQL and authenticate Topcoat
+  via service-to-service credentials.
+- **OpenStack credentials/tokens** exist only inside the Axum control-plane
+  layer; they never reach Topcoat or the browser.
+
 ## Security objectives
 
-1. Customers authenticate to Ti Kloud with a **Ti Kloud account**. They never
-   receive or handle Keystone credentials, OpenStack tokens or infrastructure
-   secrets.
-2. Every Console request is scoped to an account and (where applicable) an
-   organization/project; authorization is enforced server-side by the control
-   plane/domain layer.
-3. An attacker with a Console database snapshot does not obtain plaintext
-   passwords, reusable session tokens, invitation tokens or OpenStack service
+1. Customers authenticate with a **Ti Kloud account**; they never receive
+   Keystone credentials, OpenStack tokens or Axum API bearer tokens.
+2. Every request is authorized server-side by Axum using current organization/
+   project membership and roles. Topcoat only reflects available actions.
+3. A database snapshot of Axum/Toasty does not yield plaintext passwords,
+   reusable verification/reset tokens, API tokens or OpenStack service
    credentials.
-4. State-changing requests are protected against CSRF and cross-origin form
-   submission.
-5. Provisioning and provider calls happen only in the control plane with
-   least-privilege, encrypted, rotated service credentials.
-6. Audit logs explain who changed what without storing secrets.
-7. Customer-facing security communication is bilingual French/English and never
-   overstates certifications or guarantees.
+4. A stolen Topcoat browser session is mitigated by HttpOnly/Secure cookies,
+   hashed/signed session identifiers, rotation, expiry and revocation.
+5. State-changing web requests are protected against CSRF and cross-origin
+   submission; Topcoat↔Axum service calls are authenticated and encrypted.
+6. Provisioning happens only in Axum workers with least-privilege, encrypted,
+   rotatable OpenStack service credentials.
+7. Audit logs record who changed what without secrets; customer-facing security
+   copy is bilingual French/English and makes no unearned certification claims.
 
-## Ti Kloud accounts
+## Ti Kloud accounts (owned by Axum identity API)
 
-### Sign-up and verification
+- Topcoat presents sign-up/login/verification/reset forms and calls Axum REST
+  identity endpoints server-side with service authentication.
+- Axum stores accounts and password hashes in Toasty/PostgreSQL:
+  - adaptive password hash (planned Argon2id or equivalent reviewed library),
+    per-password salt, parameters stored with hash;
+  - passwords never logged or returned in API responses beyond validation;
+  - minimum length/breached-password checks according to current guidance rather
+    than arbitrary composition rules.
+- Email verification and password reset use single-use, expiring, random tokens
+  stored hashed in Axum; Axum workers send bilingual emails whose links point to
+  Topcoat pages on `console.tikloud.org`, which submit the token back to Axum.
+- Sign-up/login/reset API responses avoid account enumeration; rate limits apply
+  in both Topcoat and Axum per IP/account/email.
+- Password reset/change invalidates existing login sessions as defined in the
+  API/auth design; Topcoat clears affected browser sessions on notification or
+  next API rejection.
+- MFA/passkeys, organization SSO/OIDC/SAML and SCIM are later phases; the
+  identity boundary should allow an external IdP adapter without changing the
+  Ti Kloud account UX.
+- **No Keystone login in Topcoat or Axum customer APIs.** Keystone is internal
+  infrastructure for OpenStack projects/service accounts.
 
-- Sign-up collects email, password, display name and locale preference (`fr`
-  default, `en`).
-- Account is unusable for sensitive actions until email is verified through a
-  single-use, expiring verification token.
-- Responses avoid account enumeration: sign-up/login/reset return generic
-  responses for existing/non-existing emails as appropriate; rate limits apply
-  per IP/account.
-- Passwords are hashed with an adaptive password hash (planned Argon2id or
-  equivalent reviewed library) with per-password salt and configuration
-  parameters stored with the hash. Passwords never appear in logs.
-- Password policy follows current guidance (minimum length, breached-password
-  checks if available) rather than arbitrary composition rules.
-- Password reset tokens are single-use, short-lived, stored hashed and invalidate
-  other sessions as decided/communicated.
+## Browser sessions (Topcoat)
 
-### Alternatives and extensions
+- Cookie: `__Host-console_session` (or equivalent) with `Secure`, `HttpOnly`,
+  `Path=/`, no `Domain`, `SameSite=Lax`; host-only to `console.tikloud.org` over
+  HTTPS.
+- Session identifier: ≥256 bits random; if server-side storage is used, store
+  only a hash/verifier, never the raw cookie value. If Topcoat uses a
+  signed/encrypted cookie instead, use reviewed cryptography, rotation and
+  minimal claims—no passwords/API tokens/role authority embedded.
+- Storage choice (signed/encrypted cookie vs minimal Topcoat session store) is
+  validated in the spike. Domain/tenancy tables are never duplicated in Topcoat.
+- Rotate browser session ID on sign-in, email verification, password change and
+  privilege change; invalidate old session.
+- Idle/absolute timeouts configurable (initial targets 12h idle / 7 days
+  absolute); expired sessions rejected.
+- Session contains minimal UI context: account ID/display info, active
+  organization/project IDs, locale and CSRF secret. Roles/authorization are
+  revalidated by Axum on sensitive actions; Topcoat does not trust stale role
+  claims.
+- Sign-out deletes/clears the browser session and calls Axum to revoke the
+  server-side login session/token associated with it.
+- Account "sign out other sessions" in Axum should notify/invalidate Topcoat
+  sessions via shared session version/revocation check or short expiry.
 
-- **Passkeys/WebAuthn or TOTP MFA**: planned security enhancements; design
-  account recovery carefully before enabling.
-- **Organization SSO (OIDC/SAML)** and SCIM provisioning: later phase. Accounts
-  still map to Ti Kloud users/organization memberships.
-- An external OIDC identity provider may replace local password storage as long
-  as the product/UX remains Ti Kloud accounts; the auth adapter is a domain
-  boundary, not hardcoded into Topcoat views.
-- **No Keystone login in the Console.** Keystone exists only behind the control
-  plane as the infrastructure identity layer.
+## Topcoat ↔ Axum service authentication
 
-## Sessions
+- Topcoat calls Axum server-side over TLS using mTLS or a signed service
+  credential; credentials are deployment secrets, rotated and never exposed to
+  the browser.
+- Each user-initiated call carries explicit actor account ID and active
+  organization/project context from the Topcoat session. Axum validates that
+  context against its authoritative membership/role data before acting.
+- A login/session assertion or token protocol between Topcoat and Axum is
+  decided in the Console/API spike. Requirements:
+  - browser never receives the Axum service credential or a directly usable API
+    bearer token in the first design;
+  - logout/revocation/timeout propagates;
+  - token/assertion is short-lived, audience/issuer constrained and replay
+    resistant;
+  - Topcoat cannot assert an arbitrary account ID without a valid authenticated
+    login result from Axum.
+- CORS is disabled on Axum APIs for browser origins; only Topcoat's server makes
+  credentialed calls. Future public API tokens are separate.
 
-Topcoat provides session primitives with bring-your-own storage; Ti Kloud owns
-the authentication policy. Sessions are persisted through Toasty.
+## CSRF and browser protections (Topcoat)
 
-- Cookie: `__Host-console_session` (or equivalent `__Host-` name) with `Secure`,
-  `HttpOnly`, `Path=/`, no `Domain`, `SameSite=Lax`; set on
-  `console.tikloud.org` over HTTPS.
-- Session identifier: at least 256 bits random; database stores only a SHA-256
-  hash so DB leaks do not yield usable cookies.
-- Rotate session ID on sign-in, email verification, password change and
-  privilege change; invalidate old ID.
-- Idle and absolute timeouts configurable (initial planned defaults: 12 hours
-  idle, 7 days absolute); expired sessions rejected and cleaned by worker.
-- Session stores account ID, active organization/project IDs, roles snapshot or
-  reference, locale, CSRF secret/reference and timestamps. Roles are
-  re-evaluated from current membership/control plane on sensitive actions, not
-  trusted solely from stale session data.
-- Sign-out deletes session, clears cookie and drops CSRF/session state.
-- Session listing/revocation ("sign out other sessions") is a planned account
-  security feature.
-
-## CSRF and browser protections
-
-- HTML forms include a synchronizer CSRF token bound to the session and checked
-  server-side before any domain mutation.
-- JSON Console endpoints authenticated by cookie require CSRF header/token and
-  origin checks. CORS is disabled by default; cross-origin use requires an
-  explicit allowlist.
-- Mutating requests validate `Origin`/`Referer` against the configured public
-  origin (`https://console.tikloud.org`) and reject cross-site
-  `Sec-Fetch-Site` values.
-- Responses set Content-Security-Policy, `X-Content-Type-Options: nosniff`,
-  Referrer-Policy, frame-ancestors restrictions and HSTS in production.
-- Login, sign-up, password reset and invitation endpoints are rate-limited per
-  source/account/email with generic responses and audit of failures.
-- Topcoat views escape untrusted text by default; no raw HTML insertion of
-  user/provider-supplied names/descriptions. Rich content/email templates are
-  rendered from reviewed templates with context escaping.
+- All state-changing HTML forms carry synchronizer CSRF tokens bound to the
+  browser session, checked before Topcoat calls Axum.
+- Any JSON endpoints used by Topcoat itself require CSRF/origin checks; no
+  publicly exposed Console BFF API is planned.
+- Mutations validate `Origin`/`Referer` against `https://console.tikloud.org` and
+  reject cross-site `Sec-Fetch-Site` values.
+- Security headers: CSP, `X-Content-Type-Options: nosniff`, Referrer-Policy,
+  frame-ancestors restrictions and HSTS in production.
+- Login/sign-up/reset/invitation endpoints rate-limited; Topcoat forms escape
+  user/API-supplied text; no raw HTML insertion of untrusted names/descriptions.
+- Axum validates all inputs independently; Topcoat validation is only UX.
 
 ## Authorization model
 
 | Layer | Responsibility |
 |---|---|
-| Ti Kloud account/session | Who is authenticated |
-| Organization roles | Manage organization, members, invitations, projects, settings |
-| Project roles | Access/manage resources and operations within one project |
-| Control plane | Authoritative enforcement of tenancy, quotas and provisioning decisions |
-| UI | Hides unavailable actions for clarity; never the security boundary |
+| Topcoat browser session | Identifies the signed-in UI session and active context |
+| Axum identity API | Authenticates credentials and issues login result/session assertion |
+| Axum organization/project API | Authoritative role/tenancy enforcement and resource authorization |
+| Topcoat UI | Hides unavailable actions; never a security boundary |
 
 Detailed role matrix is in
 [global tenancy documentation](https://github.com/tikloud/tikloud/blob/main/docs/tenancy.md).
-Cross-organization and cross-project access tests are mandatory for every
-query/action.
+Every API endpoint rechecks cross-organization/project access.
 
-## OpenStack and service credentials
+## OpenStack and service credentials (Axum only)
 
-- Customers do not possess OpenStack credentials or tokens.
-- The **control plane** holds OpenStack authentication:
-  - per Ti Kloud project, isolated Keystone project/tenant and scoped service
-    credentials where possible;
-  - service credentials are encrypted at rest and stored in a secret vault
-    separate from browser/Console data;
-  - tokens are cached only in control-plane memory and never returned in API
-    responses;
-  - credentials are rotated, revoked on project deletion and never logged.
-- Console does not import OpenStack service clients for customer actions; it
-  calls the control-plane API using a service-to-service credential/identity
-  (mTLS, signed service token or equivalent decided in architecture). The
-  control-plane API must validate both the calling Console service and the
-  acting user's tenant/role context.
-- A compromised Console process must not yield arbitrary cross-tenant access:
-  control-plane calls carry explicit constrained context/authorization, not a
-  superuser token that can be replayed for any tenant.
+- Customers do not possess OpenStack credentials/tokens.
+- Axum control-plane modules:
+  - map each Ti Kloud project to an isolated Keystone project/tenant and scoped
+    service credentials;
+  - store service credentials encrypted in a vault/secret store, separate from
+    Topcoat;
+  - cache OpenStack tokens only in API/worker memory;
+  - rotate/revoke credentials on project changes/deletion;
+  - use the Rust OpenStack client foundation for all provider calls.
+- Topcoat does not import OpenStack client crates or receive credentials.
+- Provider errors shown to customers are sanitized; sensitive topology/provider
+  details stay in protected Axum logs with request IDs.
 
 ## Credential and secret storage
 
-- Ti Kloud passwords: adaptive password hash only, never reversible storage.
-- Session IDs and invitation/verification/reset tokens: hashed at rest where
-  verification permits; token values only in the delivered link/email.
-- Application secrets persisted by Console (if any control-plane/service
-  credentials are needed): AEAD encryption (planned XChaCha20-Poly1305, or
-  AES-256-GCM for FIPS requirements) with key IDs, external key material and
-  associated data binding purpose/tenant.
-- Access tokens/service credentials never stored in browser storage or page
-  markup.
-- Retention: expired sessions/tokens purged; account deletion and organization
-  deletion follow documented retention rules.
-- Encryption keys are supplied via environment/secret manager, rotated
-  separately; DB backups and keys protected independently.
-
-## Cloud/control-plane boundary security
-
-- Console reaches the control plane over TLS with service authentication and
-  request context; no direct browser-to-control-plane privileged calls.
-- Control-plane URLs/credentials are deployment configuration, not user input;
-  customers do not register arbitrary provider/auth URLs, so the Console does
-  not expose an SSRF surface through cloud registration.
-- Outbound requests from the control plane to OpenStack use allow-listed
-  internal endpoints, verified TLS, bounded timeouts and no token forwarding
-  across redirects/hosts.
-- Provider error messages shown to customers are sanitized; diagnostic details
-  with sensitive topology/provider info stay in protected logs.
-
-## Audit and logging
-
-Audit events include actor account ID, organization, project, action, target,
-outcome, timestamp, Console request ID and relevant control-plane/provider
-request ID. Events cover sign-in/out, password/email changes, invitations and
-role/membership changes, project changes, resource actions, support/staff
-access and settings changes.
-
-Never log: passwords, password-reset/verification/invitation tokens, session
-IDs, CSRF tokens, OpenStack service credentials/tokens, payment data (later), or
-raw secret-bearing request bodies. Use structured redaction and canary-secret
-tests.
+- Axum/Toasty: password hashes, hashed single-use verification/reset tokens,
+  hashed API tokens when public API exists, encrypted service credentials/secrets
+  (AEAD XChaCha20-Poly1305 planned or AES-256-GCM for FIPS requirements), account
+  locale/preferences, audit.
+- Topcoat: browser session cookie/CSRF state and service-authentication secrets
+  from deployment config; no domain password hashes or OpenStack credentials.
+- Encryption key material supplied externally (environment/secret manager), not
+  stored in DB/backups together; key IDs support rotation.
+- Secrets/tokens never in logs, traces, audit, HTML, URLs (except single-use
+  token in email link consumed immediately) or API list responses.
 
 ## Email and notifications
 
-- Transactional emails (verification, password reset, invitations, operation
-  notices) are bilingual and use configured public URLs (`console.tikloud.org`).
-- Links use single-use/expiring tokens; avoid leaking account existence.
-- Email provider credentials are deployment secrets; bounce/complaint handling
-  is planned before production.
+- Email sending belongs to Axum API/worker jobs (verification, password reset,
+  invitations, operation notices), using bilingual templates and recipient
+  locale.
+- Links point to `https://console.tikloud.org` Topcoat pages with single-use,
+  expiring tokens stored hashed in Axum.
+- Rate limits/abuse prevention prevent email bombing; provider credentials are
+  deployment secrets; bounce/complaint handling designed before production.
+
+## Audit and logging
+
+Audit events (Axum): actor account ID, organization/project, action, target,
+outcome, timestamp, Console request ID, API/control-plane request ID and provider
+request ID where relevant. Topcoat logs request/correlation IDs and safe UI
+errors but no secrets. Tests use canary secrets to ensure passwords, session
+cookies, CSRF tokens, invitation/reset links, API tokens and OpenStack
+credentials do not appear in logs/HTML/audit.
 
 ## Threat summary
 
 | Threat | Mitigation |
 |---|---|
-| Credential stuffing/brute force | Rate limiting, generic errors, MFA later, breach-password checks, audit |
-| Session theft | HttpOnly/Secure `__Host-` cookie, hashed IDs, rotation, expiry, revocation |
-| CSRF/XSS | Synchronizer tokens, Origin checks, CSP, escaping, no secret data in browser |
-| Cross-tenant access | Tenant-scoped queries, control-plane enforcement, isolation tests |
-| Console compromise leading to infrastructure access | No OpenStack creds in Console, constrained control-plane auth, least privilege, audit |
-| Database/backup leak | Password hashing, hashed tokens/session IDs, encrypted service credentials, separated keys |
-| Invitation abuse | Expiring single-use tokens bound to target email, rate limits, audit |
-| Secret leak in logs/errors | Redaction by construction, canary tests, safe error mapping |
-| Malicious/compromised email link | Single-use expiring tokens, HTTPS, no sensitive data in query beyond token |
+| Credential stuffing/brute force | Rate limits in Topcoat and Axum, generic errors, strong password hashing, MFA later, audit |
+| Browser session theft | HttpOnly/Secure `__Host-` cookie, rotation/expiry, revocation, CSRF tokens, minimal session claims |
+| CSRF/XSS | Synchronizer tokens, Origin checks, CSP, escaping, no secrets in browser |
+| Cross-tenant access | Axum authoritative authorization, explicit tenant context, isolation tests |
+| Console web compromise | No OpenStack creds/domain DB in Topcoat; limited service auth; Axum revalidates actor/role context |
+| Axum DB/backup leak | Password hashing, hashed tokens, encrypted service creds, separated keys |
+| Service-auth credential leak | Secrets in deployment secret manager, mTLS/short-lived/signed service creds, rotation, network restriction |
+| Invitation/email link abuse | Single-use expiring hashed tokens bound to email, rate limits, audit |
+| Secret leak in logs/errors | Redaction by construction, safe error mapping, canary tests |
 
 ## Deferred security work
 
-- Organization SSO, SCIM and domain verification.
+- Organization SSO/SCIM/domain verification.
 - MFA/passkeys and account recovery policy.
-- Staff impersonation/support access design (audited, ideally consent-based).
+- Staff impersonation/support access design (audited, consent-based where
+  feasible).
 - Billing/payment data security (PCI scope) when billing is designed.
-- Automated key rotation/envelope encryption via secret manager.
-- External penetration test and compliance audits before launch.
+- External penetration test/compliance audits before launch.
+- Public API token management/OAuth scopes.

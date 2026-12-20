@@ -3,283 +3,239 @@
 ## Status
 
 Design phase. This document describes the planned Console at
-`console.tikloud.org` before implementation. The Tokio/Axum/Topcoat/Toasty roles
-are chosen; exact Topcoat/Axum composition and the Console/control-plane
-deployment split are validated in the compatibility spike or early
-implementation.
+`console.tikloud.org` before implementation. The split is decided:
+
+- **Topcoat** is the customer web application framework (pages, forms, browser
+  sessions, CSRF, localized UI).
+- **Axum** is the REST API service framework (identity, tenancy, provisioning,
+  operations and future public API).
+- **Toasty** is the ORM for the Axum REST API services, not a Console domain
+  database.
+- **Tokio** is the shared async runtime.
+- Rust OpenStack clients are used by the Axum API services/control plane, never
+  by Topcoat pages or browsers.
+
+The Axum REST API repository/name and deployment split are still open; the
+Console repo documents the web application and API contract it consumes. No
+code exists yet.
 
 ## Requirements
 
-- Customer web application for **Ti Kloud accounts, organizations, members,
-  projects and managed PaaS resources**.
-- **French + English**, French default.
-- OpenStack credentials never reach browser JavaScript, HTML, logs or error
-  pages.
-- The Console does not call OpenStack as the customer. It calls the **Ti Kloud
-  control plane/platform API**, which owns organization/project authority,
-  provisioning, quotas, operations, usage and OpenStack service credentials.
-- One Rust process/binary for the Console web app serving Topcoat HTML and Axum
-  `/api`/health routes, sharing middleware and state.
-- Domain logic independent from Topcoat/Axum.
-- Toasty persistence with PostgreSQL production and SQLite local/test.
-- Durable async work and graceful shutdown.
+- Customer web app for Ti Kloud accounts, organizations, members, projects and
+  managed PaaS resources at `console.tikloud.org`.
+- **French + English**, French default, for UI/emails/public copy; repository
+  documentation is English.
+- Topcoat renders HTML and owns browser sessions/CSRF/UI flow. It does not own
+  domain database tables or call OpenStack.
+- Axum REST API services own authoritative identity, tenancy, quotas, resource
+  operations, audit/usage and provisioning (Toasty + PostgreSQL + Rust OpenStack
+  clients).
+- Topcoat calls Axum server-side using service-to-service authentication plus
+  acting account/organization/project context. Browsers do not call Axum
+  directly in the first architecture and never receive provider/API credentials.
 - Billing is out of scope until a later phase.
 
 ## System context
 
 ```text
 Browser — console.tikloud.org (FR / EN)
-   │ HTTPS, opaque session cookie
+   │  opaque Topcoat browser session cookie
    ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│ Console process                                                      │
-│                                                                      │
-│  ┌────────────────────────────┐    ┌──────────────────────────────┐  │
-│  │ Topcoat pages/components   │◄──►│ Axum /api/v1 BFF + health    │  │
-│  │ accounts, orgs, projects,  │    │ sessions, CSRF, JSON, limits │  │
-│  │ resources, operations      │    └──────────────┬───────────────┘  │
-│  └──────────────┬─────────────┘                   │                  │
-│                 └────────────────┬─────────────────┘                  │
-│                                  ▼                                    │
-│  ┌───────────────────────────────────────────────────────────────┐   │
-│  │ console-core domain layer                                      │   │
-│  │ accounts/sessions · organizations · members/invitations ·     │   │
-│  │ projects · resource views · operations · preferences · audit   │   │
-│  └───────────┬───────────────────────────────────┬───────────────┘   │
-│              │                                   │                   │
-│              ▼                                   ▼                   │
-│  ┌───────────────────────┐         ┌──────────────────────────────┐  │
-│  │ Toasty database       │         │ Ti Kloud control-plane API   │  │
-│  │ accounts/sessions/    │         │ client (HTTP, typed DTOs)    │  │
-│  │ orgs/projects/ops/    │         └──────────────┬───────────────┘  │
-│  │ preferences/audit     │                        │                  │
-│  └───────────────────────┘                        │                  │
-└───────────────────────────────────────────────────┼──────────────────┘
-                                                    │ service auth
-                                                    ▼
-                                        ┌──────────────────────────────┐
-                                        │ Ti Kloud control plane       │
-                                        │ (separate service boundary;  │
-                                        │ repo/deployment open)        │
-                                        │ identity/tenancy authority · │
-                                        │ provisioning · quotas ·      │
-                                        │ operations · usage · audit · │
-                                        │ encrypted OpenStack creds    │
-                                        └──────────────┬───────────────┘
-                                                       │ Rust clients
-                                                       ▼
-                                                OpenStack infrastructure
+│ Console — Topcoat web application (this repository)                  │
+│  pages/components · forms · sessions · CSRF/Origin · i18n · assets   │
+│  typed REST API client (server-side, service-authenticated)          │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ HTTPS REST + service auth + actor/tenant context
+                                ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│ Ti Kloud REST API services — Axum (repository/name TBD)              │
+│  identity/accounts · organizations/members/invitations/roles ·       │
+│  projects · quotas/usage · operations/audit · provisioning workers   │
+│  Toasty ORM → PostgreSQL                                             │
+│  encrypted OpenStack service credentials (vault; never to browser)   │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │ Rust OpenStack clients
+                                ▼
+                       OpenStack infrastructure
 ```
 
-The Console backend/BFF can start in the same binary as the web layer. The
-control-plane boundary must remain explicit so provisioning, credentials and
-OpenStack access do not leak into UI code. A dedicated control-plane repository
-may be created later; a small first deployment may co-locate control-plane
-modules behind a separate API module, but this must be recorded as an
-implementation decision.
+The control plane is implemented by the Axum REST API services. Topcoat is a
+separate web application and may be deployed/scaled independently. They do not
+share a database or process.
 
-## Components
+## Console web app (Topcoat) — this repository
 
-### Web layer (`console` crate)
+Responsibilities:
 
-- Topcoat shell, pages, layouts, components, assets and transactional page
-  states.
-- Axum Console BFF `/api/v1` endpoints and `/healthz`, `/readyz`.
-- Middleware: sessions, CSRF, Origin checks, request IDs, tracing, security
-  headers, body limits, timeouts and rate limits.
-- Locale resolution (`fr` default, `en`) and bilingual rendering.
-- Converts domain results/errors into HTML views or JSON errors.
-- Does not query Toasty directly or call the control plane/OpenStack directly.
+- Topcoat shell, pages, components, forms, assets and localized copy.
+- Browser session cookie lifecycle, CSRF/Origin checks, request IDs, security
+  headers, body limits and rate limits for web routes.
+- Calling the Axum REST API server-side with service authentication and the
+  acting account/organization/project context.
+- Mapping API errors/operation states into localized HTML.
+- UI-only preferences/session state (locale, active organization/project
+  navigation context).
 
-### Console domain (`console-core`)
+Non-responsibilities:
 
-Suggested modules:
+- No Toasty models/migrations, no direct PostgreSQL use for domain data.
+- No OpenStack clients/credentials or direct OpenStack calls.
+- No account password hashing/verification-token authority, organization/
+  project authority, quota enforcement or provisioning orchestration.
+- No public REST API: the REST API belongs to the Axum services.
 
-| Module | Responsibility |
+### Browser session storage
+
+Topcoat session primitives need a storage choice: signed/encrypted cookie or a
+minimal Topcoat-side session store. This is an implementation decision validated
+in the Topcoat spike; it must not duplicate Axum domain tables or store
+passwords/API tokens.
+
+## Ti Kloud REST API services (Axum) — separate service/repo
+
+Suggested modules/services (can start in one deployable API service):
+
+| Area | Responsibility |
 |---|---|
-| `accounts` | Ti Kloud account profile/security preferences, email verification state, password reset workflows |
-| `sessions` | Session issuance/lookup/rotation/expiry, CSRF secrets |
-| `organizations` | Organization creation/settings, membership, invitations, roles, ownership transfer |
-| `projects` | Project creation/switching, project memberships/access, project settings |
-| `resources` | Project-scoped views/models of PaaS resources exposed by control plane |
-| `operations` | Submitting/following provisioning/action operations through control-plane API |
-| `identity_client` | Typed client for Ti Kloud control-plane identity/account operations |
-| `audit` | Console-local audit events (login, org/member changes) |
-| `preferences` | Locale, default org/project, display settings |
+| Identity | Ti Kloud accounts, password hashes, email verification, password reset, MFA later; service-to-service auth validation |
+| Organizations | Organizations, memberships, invitations, roles, ownership transfer |
+| Projects | Projects, project access, quotas, provisioning trigger |
+| Resources | Intent-level PaaS resources (applications/databases), lifecycle state |
+| Operations | Durable async operation records/timeline, idempotency, provider request IDs |
+| Provisioning | Mapping projects to isolated OpenStack tenancy/service credentials; Rust client calls; reconciliation workers |
+| Usage/audit | Usage records for later billing; append-only audit |
+| Public API (future) | API-token auth on the same REST layer for customer automation |
 
-For the first slice, if Console owns Ti Kloud account authentication, an
-`identity` module stores accounts/password hashes/verification tokens and
-exposes a clean interface that can later move to an identity service. If an
-external OIDC provider is chosen, the interface remains Ti Kloud accounts.
+The Axum services use Toasty for persistence (PostgreSQL production, SQLite
+local/tests). Passwords, tokens, roles, quotas, projects, resources, operations,
+audit and encrypted OpenStack service credentials live there—not in Topcoat.
 
-### Control-plane/platform API (outside this repo or separate module)
+### Topcoat ↔ Axum authentication
 
-Owns:
+- Topcoat authenticates to Axum with mTLS or a signed service credential.
+- For user actions, Topcoat sends actor account ID and active organization/
+  project context established at login; Axum revalidates authorization against
+  its own membership/role data. Topcoat assertions are not blindly trusted.
+- Login flow: Topcoat posts credentials to Axum over TLS; Axum verifies and
+  returns a minimal session/login assertion (or login succeeds and subsequent
+  calls carry a signed context). Topcoat then creates its opaque browser
+  cookie. The browser never sees an Axum bearer/service token.
+- Logout revokes the Topcoat browser session and notifies Axum to revoke any
+  server-side login session/token.
+- Account email verification/password reset links point to Topcoat pages, which
+  submit tokens to Axum for validation/consumption. Tokens are never exposed to
+  logs/analytics.
 
-- authoritative Ti Kloud accounts/organizations/projects (or owns tenancy
-  authorization data consumed by Console);
-- project provisioning and mapping to internal OpenStack projects;
-- quota and usage accounting;
-- PaaS resource provisioning/orchestration via Rust OpenStack clients;
-- operations/state reconciliation and provider request IDs;
-- encrypted OpenStack service credentials and provider access;
-- platform admin/support tooling;
-- future billing and public automation API.
+## Data ownership
 
-The Console database may hold a local cache/projection of organizations/projects
-for navigation, but the control plane is authoritative for project creation,
-quota, resources and operations. Conflicts resolve in favor of control-plane
-state and trigger refresh.
-
-### Persistence
-
-Toasty owns Console-local data: accounts (if Console identity is chosen),
-sessions, org/project projections, invitations, preferences, operations view
-state, audit events and caches. Production PostgreSQL; SQLite for local/test.
-Exact ownership split with the control-plane database is an open decision—avoid
-dual writes; pick one authoritative store per entity.
-
-### Background workers
-
-- Email delivery retries (verification, invitation, password reset).
-- Session/expired invitation cleanup.
-- Polling/refresh of active operations and project/resource projections from
-  control plane.
-- Audit/retention maintenance.
-- Billing is not present initially.
-
-Long provisioning itself belongs to the control plane; Console workers track
-and display status, not orchestrate OpenStack.
+| Data | Authority | Notes |
+|---|---|---|
+| Accounts/password hashes/verification/reset tokens | Axum identity + Toasty | Topcoat only submits credentials/tokens |
+| Organizations/members/invitations/roles | Axum + Toasty | No duplicate org tables in Topcoat |
+| Projects/quotas/resources/operations/usage/audit | Axum + Toasty | Topcoat renders API DTOs |
+| OpenStack service credentials/tokens | Axum/vault | Never in Topcoat/browser |
+| Browser session cookie/CSRF state | Topcoat | Signed/encrypted cookie or minimal session store |
+| UI locale/default navigation | Topcoat/browser + Axum account preference | Account locale stored in Axum; session copy in Topcoat |
 
 ## Dependency rules
 
 ```text
-console (web) ──► console-core ──► control-plane API client
-                      │
-                      └── Toasty
-
-Ti Kloud control plane ──► openstack-core + openstack-* clients ──► OpenStack
+Browser ──► Console Topcoat web app ──HTTP/service auth──► Axum REST API services
+                                                             ├── Toasty → PostgreSQL
+                                                             └── Rust OpenStack clients → OpenStack
 ```
 
-- `console-core` has no Topcoat/Axum dependency.
-- Console never imports OpenStack client crates for browser-facing operations;
-  only the control plane talks to OpenStack.
-- Both HTML and JSON surfaces call the same domain methods.
-- Generated OpenAPI/control-plane DTOs stay behind adapters; UI uses domain/view
-  models.
+- Console repo must not depend on `openstack-*` crates, Toasty models or the API
+  database.
+- API repo must not render Topcoat views or depend on Console templates.
+- A shared generated/typed API contract (OpenAPI/client crate) may be used by
+  Topcoat; it contains DTOs, not authoritative domain logic.
+- The Console and API can deploy independently; API changes are versioned.
 
 ## Key flows
 
 ### Account sign-up / login
 
-1. Visitor opens `console.tikloud.org` in French (or switches to English).
-2. Sign-up form submits email/password/locale with CSRF/origin protections.
-3. Console creates unverified account and sends a bilingual verification email
-   (rate-limited, generic responses to prevent account enumeration).
-4. Verification activates the account; login creates an opaque server-side
-   session and rotates session ID.
-5. Next step: create an organization or view pending invitations.
+1. Browser submits Topcoat form (CSRF/Origin validated). Topcoat server calls
+   Axum REST identity endpoints over TLS with service auth.
+2. Axum validates/creates account, sends or triggers verification email with
+   localized template (Axum/email worker) and returns safe result.
+3. On verified login, Axum verifies password hash/status and returns login
+   result; Topcoat establishes opaque browser session (`__Host-` cookie,
+   HttpOnly/Secure/SameSite) and stores minimal context.
+4. Subsequent requests are resolved by Topcoat and forwarded to Axum with
+   service auth + actor/org/project context. Axum checks current roles.
 
-### Organization and invitation
+### Organization / invitation / project
 
-1. Authenticated user creates an organization; creator becomes Owner.
-2. Owner invites an email with role and optional project access.
-3. Invitation token is single-use, expiring; invitee accepts after authenticating
-   with the matching verified email.
-4. Membership changes are authorized server-side, audited and reflected in the
-   console navigation.
+1. Topcoat submits form to Axum API.
+2. Axum enforces roles, updates Toasty entities transactionally, queues email/
+   provisioning workers and audits.
+3. Topcoat renders API results; invitations use email links to Topcoat pages
+   that post tokens to Axum.
 
-### Project creation
+### Resource provisioning
 
-1. Org Owner/Admin submits project name/slug.
-2. Console calls control-plane `create project` under organization.
-3. Control plane allocates isolated OpenStack tenancy/quota; returns project.
-4. Console shows project overview; provisioning/reconciliation continues
-   asynchronously if needed.
+1. Topcoat posts intent form to Axum API with idempotency key.
+2. Axum validates quota/role, creates operation + provisioning job, returns
+   `202`/operation DTO.
+3. Axum worker uses encrypted OpenStack project credentials and Rust clients to
+   provision; updates operation state/events in Toasty.
+4. Topcoat operation page polls/refreshes via Axum REST (Topcoat server-driven
+   updates when supported); shows timeline/errors/request IDs.
+5. Topcoat does not orchestrate OpenStack.
 
-### PaaS resource provisioning
+### Background work
 
-1. Project member submits an intent (e.g. create application/database) in Console.
-2. Console authenticates session and role scope, calls control plane API with
-   the user/org/project context.
-3. Control plane creates operation, validates quota, uses encrypted OpenStack
-   project credentials and Rust clients to provision.
-4. Console displays operation timeline; workers poll/refresh until terminal.
-5. Failures show safe message + request ID; audit/usage updated.
-
-### Usage and billing (later)
-
-Usage/quota queries come from control plane; billing pages remain hidden until
-the billing phase exists. No payment data is collected before that design and
-legal review.
-
-## Web composition: Topcoat and Axum
-
-Topcoat is built on Axum. The target is a single server with:
-
-- Topcoat-owned HTML routes and assets;
-- Axum-owned `/api/v1` Console endpoints and `/healthz`/`/readyz`;
-- one middleware stack for locale/session/CSRF/request ID/tracing/security
-  headers/limits.
-
-Two acceptable implementation shapes must be checked in the spike:
-
-1. nest an Axum router for `/api`/health into the Topcoat server; or
-2. mount Topcoat HTML routing inside an Axum router if the pinned version
-   supports it.
-
-If direct composition is awkward, Topcoat API routes may carry Console JSON
-endpoints, but shared middleware/domain rules/OpenAPI requirements remain. A
-second HTTP server is not desired.
+All provisioning workers, OpenStack polling/reconciliation, email sending, usage
+rollups and retention cleanup belong to Axum API/worker deployments. Topcoat may
+have only minimal UI cache/cleanup if its session store requires it.
 
 ## Error model
 
-| Category | Meaning | HTTP mapping |
+Axum returns stable error codes/messages/request IDs/operation IDs. Topcoat maps
+them to localized pages and never exposes service credentials or raw provider
+bodies.
+
+| Category | HTTP (API) | Topcoat web behavior |
 |---|---|---|
-| `InvalidInput` | Invalid form/JSON/query input | 400/422 |
-| `Unauthenticated` | Missing/expired session, bad credentials | 401 or redirect to sign-in |
-| `EmailUnverified` | Account requires email verification | 403 with resend flow |
-| `Forbidden` | Organization/project role or control-plane policy denies | 403 |
-| `NotFound` | Entity absent in current tenant scope | 404 |
-| `Conflict` | Slug/name conflict, state conflict, invitation already used | 409 |
-| `QuotaExceeded` | Control-plane quota refusal | 422/403 with quota details |
-| `RateLimited` | Console or upstream cooldown | 429 with retry hint |
-| `UpstreamUnavailable` | Control-plane/email/provider unavailable | 502/503 |
-| `Unsupported` | Feature not available in current product phase | 422/501 |
+| `InvalidInput` | 400/422 | Re-render form with localized field errors |
+| `Unauthenticated` | 401 | Clear browser session/redirect to sign-in |
+| `EmailUnverified` | 403 | Verification guidance/resend page |
+| `Forbidden` | 403 | Localized forbidden page, no cross-tenant leak |
+| `NotFound` | 404 | Localized not-found page |
+| `Conflict` | 409 | Explain conflict/slug misuse |
+| `QuotaExceeded` | 422/403 | Show quota details if safe |
+| `RateLimited` | 429 | Retry hint/message |
+| `UpstreamUnavailable` | 502/503 | Degraded page/retry, no fake empty state |
 
-Errors are safe to display; never include passwords, session IDs, invitation
-tokens, encryption keys, OpenStack tokens or raw provider bodies.
+## Localization and tenancy
 
-## Multi-tenancy and localization
-
-- Every domain query/mutation receives an explicit `TenantContext`
-  (account ID, active organization, active project, roles). Queries without a
-  tenant scope are forbidden outside login/control-plane calls.
-- Organization/project slugs are unique in their organization; route paths
-  include stable IDs.
-- Locale is per account/session with French default; `Accept-Language` may
-  select initial locale before login. URLs and emails preserve locale.
-- Currency/date/number formatting uses locale-aware helpers; time zone for
-  timestamps defaults to `Indian/Reunion` (UTC+4) with clear UTC/local labels
-  where relevant.
+- Topcoat owns locale rendering for customer UI; Axum stores account locale and
+  returns localized-key-friendly labels/error codes. Both French and English
+  copy must be authored before launch.
+- Every Axum call includes explicit actor/org/project context; Axum enforces
+  tenant scope. Topcoat includes stable IDs in routes, never trusts slugs for
+  authorization.
+- Timezone default `Indian/Reunion` (UTC+4), locale-aware formatting.
 
 ## Observability
 
-Structured `tracing` spans at web, domain, control-plane client and worker
-layers. Correlation/request IDs at ingress; control-plane/OpenStack request IDs
-stored on operations and shown where useful. Metrics: request latency/status,
-login outcomes, invitation flow, operation outcomes, control-plane errors,
-worker queue/lease health. Secrets excluded from logs/spans/audit.
+Request/correlation IDs generated at Topcoat ingress and propagated to Axum and
+stored with operations; OpenStack request IDs stored in Axum operation records.
+Structured logs/metrics across both services with redaction of passwords,
+tokens, invitation links, API/service credentials and provider secrets.
 
 ## Open decisions
 
-1. Control-plane repository and deployment boundary; whether Console BFF starts
-   with co-located control-plane modules.
-2. Ti Kloud account identity implementation (owned identity vs OIDC provider)
-   and session ownership.
-3. Which entity (Console DB vs control plane) is authoritative for orgs,
-   memberships, invitations, projects and preferences.
-4. Exact project/org provisioning workflow in OpenStack.
-5. PaaS launch catalog and provisioning APIs.
-6. Billing architecture (deferred).
-7. Hosting/domain/reverse-proxy details for `console.tikloud.org`.
+1. Axum REST API repository name/structure and deployment topology.
+2. Topcoat browser session storage (signed/encrypted cookie vs minimal store)
+   and Topcoat↔Axum login assertion/token protocol.
+3. Identity implementation inside Axum (owned accounts vs external IdP adapter)
+   while keeping Ti Kloud account UX.
+4. API contract/OpenAPI generation and shared typed client strategy.
+5. Organization-to-OpenStack mapping/service-credential life cycle.
+6. Launch PaaS catalog and provisioning service.
+7. Billing architecture (deferred).
+8. Topcoat and Axum hosting/DNS/network details.

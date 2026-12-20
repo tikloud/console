@@ -20,9 +20,10 @@ The Console is:
 - the place to create organizations, invite members, assign roles, create and
   switch projects, view quotas/usage and deploy/manage PaaS resources;
 - **bilingual French + English**, with French as the default customer language;
-- backed by the **Ti Kloud control plane/platform API** for provisioning,
-  tenancy, quotas, operations and OpenStack access;
-- built on the planned Rust stack: **Tokio, Axum, Topcoat and Toasty**.
+- backed by **Ti Kloud REST API services built with Axum** for identity,
+  tenancy, quotas, provisioning, operations and OpenStack access;
+- a **Topcoat** web application, with API services using **Axum + Toasty** on
+  Tokio (Toasty persistence belongs to the API services, not Topcoat).
 
 The Console is **not** a Horizon clone, a raw OpenStack dashboard, a Keystone
 login screen, the control plane itself, or a billing product in its first
@@ -47,24 +48,29 @@ maintained in English.
 
 ```text
 Browser — console.tikloud.org (FR / EN)
-   │  Ti Kloud account session (opaque cookie)
+   │  Ti Kloud browser session (opaque cookie)
    ▼
-Console web app
-   ├── Topcoat pages & components (server-rendered, reactive)
-   ├── Axum /api/v1 Console BFF endpoints & health routes
-   ├── Console domain services + Toasty persistence (PostgreSQL)
-   └── control-plane/platform API client
+Console — Topcoat web application
+   ├── server-rendered pages, components, forms, assets
+   ├── browser sessions, CSRF/Origin checks, localization, UI state
+   └── typed REST API client (server-side calls with service auth)
           │
-          ▼
-Ti Kloud control plane / platform API (service boundary; repo/deployment open)
-   ├── organizations/projects authority, quotas, operations, audit, usage
-   ├── PaaS provisioning orchestrator
+          ▼  HTTP REST + service-to-service authentication
+Ti Kloud REST API services — Axum
+   ├── identity/accounts, organizations, memberships, invitations, roles
+   ├── projects, quotas, usage, operations, audit
+   ├── PaaS provisioning orchestrator and background workers
+   ├── Toasty ORM → PostgreSQL
    ├── encrypted OpenStack service credentials (never sent to browsers)
    └── Rust OpenStack clients → OpenStack infrastructure
 ```
 
-The Console never authenticates customers with Keystone and never sends
-OpenStack tokens to the browser. OpenStack is an internal execution layer.
+Topcoat and Axum are separate responsibilities and do not need to share a
+process: **Topcoat is the web application; Axum is the REST API services.**
+Topcoat does not own domain tables or call OpenStack directly. The browser
+never receives API bearer tokens, Keystone credentials or OpenStack tokens.
+The Axum API repository/name is still to be created; this repository documents
+the Console web app and the REST API contract it consumes.
 
 See [`docs/architecture.md`](docs/architecture.md).
 
@@ -73,14 +79,14 @@ See [`docs/architecture.md`](docs/architecture.md).
 | Document | Contents |
 |---|---|
 | [`docs/product-scope.md`](docs/product-scope.md) | Users, workflows, MVP scope, billing-later boundary and non-goals |
-| [`docs/architecture.md`](docs/architecture.md) | Console, control plane, OpenStack, identity and runtime boundaries |
+| [`docs/architecture.md`](docs/architecture.md) | Topcoat web app, Axum REST API services, Toasty, OpenStack, identity and runtime boundaries |
 | [`docs/authentication-security.md`](docs/authentication-security.md) | Ti Kloud accounts, sessions, CSRF, org roles, encryption, audit and threat model |
-| [`docs/data-model.md`](docs/data-model.md) | Toasty entities for accounts, organizations, projects, resources, operations, usage and later billing |
+| [`docs/data-model.md`](docs/data-model.md) | Logical API/Toasty entities owned by Axum services: accounts, organizations, projects, resources, operations, usage, later billing |
 | [`docs/synchronization.md`](docs/synchronization.md) | Provisioning orchestration, operations, status polling, quotas/usage refresh and retries |
 | [`docs/web-interface.md`](docs/web-interface.md) | Page map, onboarding, org/project navigation, resource views, bilingual UX and accessibility |
-| [`docs/http-api.md`](docs/http-api.md) | Console BFF API conventions; distinct from the future public Ti Kloud API |
-| [`docs/development.md`](docs/development.md) | Planned workspace, compatibility spike, i18n and testing |
-| [`docs/deployment.md`](docs/deployment.md) | Deployment at `console.tikloud.org`, control-plane connectivity, database, keys and observability |
+| [`docs/http-api.md`](docs/http-api.md) | REST API contract consumed by Topcoat and future public API conventions |
+| [`docs/development.md`](docs/development.md) | Planned Topcoat web-app workspace, Axum API boundary, compatibility spikes, i18n and testing |
+| [`docs/deployment.md`](docs/deployment.md) | Deployment at `console.tikloud.org`, REST API connectivity, browser sessions, keys and observability |
 | [`docs/decisions/0001-console-architecture.md`](docs/decisions/0001-console-architecture.md) | ADR for the Ti Kloud Console architecture |
 | [`SECURITY.md`](SECURITY.md) | Vulnerability reporting |
 

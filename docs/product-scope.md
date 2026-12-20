@@ -30,7 +30,7 @@ announced. Billing is a later phase.
 | **Billing role (later)** | View invoices, payment methods and usage for the organization |
 
 A person can belong to multiple organizations and switch between them. Roles
-are enforced server-side by the control plane; the UI only reflects
+are enforced server-side by the Axum REST API services; the Topcoat UI only reflects
 availability.
 
 ## Core workflows
@@ -137,8 +137,9 @@ billing exists.
 1. **Customer intent over infrastructure vocabulary.** Use Ti Kloud terms
    (organization, project, application, database, operation, quota) and translate
    technical states into clear labels.
-2. **OpenStack stays behind the platform.** Console calls the control plane; no
-   OpenStack tokens/credentials in browsers or browser-visible requests.
+2. **OpenStack stays behind the platform.** The Topcoat app calls the Axum REST
+   API services server-side; no OpenStack tokens/credentials in browsers or
+   browser-visible requests.
 3. **French-first bilingual.** French is the default experience; English is
    available everywhere customer-facing. No screen/email is shipped in one
    language only.
