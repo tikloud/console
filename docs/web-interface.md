@@ -2,207 +2,231 @@
 
 ## Principles
 
-- **Server-rendered first.** Navigation, tables, detail pages and forms work as
-  ordinary HTTP requests. Client-side reactivity enhances them; it is not
-  required to reach or complete a workflow.
-- **Topcoat-native.** Pages and components use Topcoat's view macros, module
-  routing, signals/shards where appropriate, vendored Topcoat UI components and
-  the asset pipeline.
-- **Operational clarity.** Every list shows freshness; every action shows its
-  operation state; every OpenStack failure shows a useful message and request
-  ID.
-- **No secrets in the page.** Tokens, passwords and application-credential
-  secrets are never serialized into HTML, attributes, JavaScript, URLs or error
-  output.
-- **Progressive enhancement.** Controls that require reactive JavaScript have a
-  normal form or link equivalent.
+- **Customer language first.** The Console talks about organizations, members,
+  projects, applications, databases, usage and operations—not Keystone tenants,
+  flavors or volumes.
+- **French by default, English available everywhere.** Language switch is
+  always reachable on public/auth pages and inside the authenticated shell;
+  preference is stored per account.
+- **Server-rendered first.** Topcoat renders pages; navigation/forms work as
+  ordinary HTTP requests. Interactivity enhances; it does not gate core flows.
+- **Honest states.** Provisioning is async, failures are explicit, quotas/usage
+  have clear freshness labels, and billing is absent until the later phase.
+- **Tenant context is always visible.** The current organization and project are
+  shown in the header; switching is explicit.
+- **No secrets in pages.** Passwords, tokens, invitation/reset tokens, OpenStack
+  credentials and provider secrets never appear in HTML/JS/URLs beyond the
+  single-use token required by an email link.
+- **Accessible and fast.** WCAG 2.2 AA and documented performance budgets are
+  part of done.
+
+## Locales and labels
+
+- Supported locales: `fr` (default) and `en`.
+- Locale selection order: account preference → session preference →
+  `Accept-Language` → default `fr`. Public auth pages have a clear `FR | EN`
+  switch that preserves the current route.
+- Dates/times use locale formatting; platform/account time zone defaults to
+  `Indian/Reunion` (UTC+4) with an explicit label where ambiguity matters.
+- Currency/amounts are not shown before billing exists; later they will be in
+  EUR with locale formatting.
+- UI copy lives in message catalogs with matching keys for both languages;
+  missing translations fail CI rather than silently falling back for
+  customer-facing strings. Emails follow the recipient locale.
 
 ## Application shell
 
 ```text
-┌──────────────────────────────────────────────────────────────────────┐
-│ Cloud selector │ Project selector │ Refresh all │ User menu          │
-├───────────────┬──────────────────────────────────────────────────────┤
-│ Dashboard     │ Page header: title, scope breadcrumb, freshness      │
-│ Compute       │                                                      │
-│   Servers     │  Content: tables, details, forms, operation timeline │
-│   Flavors     │                                                      │
-│   Key pairs   │                                                      │
-│ Images        │                                                      │
-│ Network       │                                                      │
-│   Networks    │                                                      │
-│   Subnets     │                                                      │
-│   Routers     │                                                      │
-│ Storage       │                                                      │
-│   Volumes     │                                                      │
-│   Snapshots   │                                                      │
-│ Operations    │                                                      │
-│ Audit         │                                                      │
-│ Settings      │                                                      │
-└───────────────┴──────────────────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────────────────┐
+│ Ti Kloud  [Org selector ▾] [Project selector ▾]     FR|EN  Account ▾   │
+├──────────────────┬─────────────────────────────────────────────────────┤
+│ Project          │ Breadcrumb: Org / Project                           │
+│  Overview        │ Page title + primary action                         │
+│  Applications    │                                                     │
+│  Databases       │  Content: tables, cards, forms, operations          │
+│  Usage & quotas  │                                                     │
+│  Operations      │                                                     │
+│  Members         │                                                     │
+│  Settings        │                                                     │
+├──────────────────┴─────────────────────────────────────────────────────┤
+│ Organization: Members · Projects · Settings · Activity                 │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
-- The header always shows the active cloud and Keystone project/domain scope.
-  Switching either is explicit and reloads the current section in the new
-  scope.
-- The sidebar collapses resource links for services missing from the catalog
-  and marks unavailable services instead of showing dead links.
-- Administration links appear only for console administrators.
-- A signed-in page shows the Keystone user display name and project name, not
-  the token or token ID.
+- Organization navigation covers organization-level pages; project
+  navigation shows only resource types available in the current product phase
+  and allowed by role.
+- Billing is hidden/absent until implemented. “Coming later” hints may appear
+  only in documentation/help, not as dead primary nav items.
+- Account menu: profile, security (password, sessions; MFA later), language,
+  sign out.
 
 ## Page map
 
-Exact URLs are illustrative; route names follow Topcoat's module-routed pages.
+Route names are illustrative; paths should be stable and localized or carry
+locale prefixes consistently (decide with URL strategy).
 
-| Page | Path | Purpose |
+### Public / authentication
+
+| Page | Path (indicative) | Purpose |
 |---|---|---|
-| Sign in | `/signin` | Choose cloud, enter Keystone credentials and requested scope |
-| Dashboard | `/` | Project overview, resource counts, quota highlights, recent operations |
-| Cloud connections | `/admin/clouds` | List, add, edit, disable clouds (console admin) |
-| Cloud form | `/admin/clouds/new`, `/admin/clouds/:id` | Register/update auth URL, interface, region, CA settings |
-| Servers | `/compute/servers` | Paginated/filterable server inventory with freshness |
-| Server detail | `/compute/servers/:id` | Metadata, addresses, flavor/image links, console log entry point, action menu |
-| Server create | `/compute/servers/new` | Name, flavor, image, network, key pair, security groups (as available) |
-| Flavors | `/compute/flavors` | Flavor list and details |
-| Key pairs | `/compute/keypairs` | Key pair list, create/import, delete |
-| Images | `/images` | Image list, visibility, status, size |
-| Image detail | `/images/:id` | Properties, members/visibility, lifecycle status |
-| Image create | `/images/new` | Create from URL or upload, name, disk format, visibility |
-| Networks | `/network/networks` | Networks and shared/external indicators |
-| Network create | `/network/networks/new` | Name, admin state, shared/external (permission allowing) |
-| Network detail | `/network/networks/:id` | Subnets, ports summary, related routers |
-| Subnets | `/network/subnets` | Subnet list |
-| Subnet create | `/network/subnets/new` | Network, CIDR, IP version, gateway, allocation pool, DNS |
-| Routers | `/network/routers` | Router list and external gateway |
-| Router detail | `/network/routers/:id` | Interfaces and routes summary |
-| Volumes | `/storage/volumes` | Volume list, status, size, attachments |
-| Volume create | `/storage/volumes/new` | Name, size, volume type, source (none/image/snapshot/volume) |
-| Volume detail | `/storage/volumes/:id` | Attachments, snapshot actions, metadata |
-| Snapshots | `/storage/snapshots` | Snapshot list and create/delete |
-| Operations | `/operations` | Current user's and project's recent operations |
-| Operation detail | `/operations/:id` | Timeline, status, target, request ID, sanitized error |
-| Audit | `/audit` | Filterable audit events for administrators/operators |
-| Settings | `/settings` | Display preferences, default scope, session details |
+| Sign in | `/signin` | Email/password login, language switch, password reset link, sign-up link |
+| Sign up | `/signup` | Create Ti Kloud account, locale, terms/privacy links/consent |
+| Verify email | `/verify-email` | Explain verification email; resend; token landing state |
+| Forgot/reset password | `/forgot-password`, `/reset-password` | Request reset and set new password; generic responses |
+| Invitation landing | `/invitations/:token` | Show org/inviter/role after login; accept/decline |
 
-Resource detail pages for resources created from a list redirect to the detail
-page and display the accepted operation immediately.
+### Onboarding and selection
 
-## Data table pattern
+| Page | Purpose |
+|---|---|
+| Onboarding | After sign-up: create organization, view pending invitations, or join explanation |
+| Organization picker | List organizations the account belongs to; create org if allowed |
+| Organization create | Name/slug, locale default; creator becomes Owner |
 
-Every resource list uses one consistent table component:
+### Organization
 
-- server-side pagination with page size preference;
-- filters encoded in the query string so links and refresh preserve them;
-- sortable columns only where the cache/API can sort efficiently;
-- status badge with accessible text (not color alone);
-- name cell links to detail; secondary identifiers are copyable;
-- actions menu contains only actions valid for the displayed state, but the
-  server re-validates every submitted action;
-- last refreshed time and a refresh button in the table header;
-- empty states distinguish "no resources", "filter matched nothing" and
-  "service unavailable or not synchronized";
-- loading/refresh state keeps existing rows visible rather than blanking the
-  table.
+| Page | Purpose |
+|---|---|
+| Organization members | List active members/roles, pending invitations; invite, change role, remove, resend/revoke invitation |
+| Invite member | Email, organization role, optional project access; bilingual preview or clear explanation |
+| Organization projects | List/create projects, status, quick links |
+| Organization settings | Name/slug, default language, danger zone (leave/delete/transfer ownership) |
+| Organization activity | Audit events/admins (permission-scoped) |
+| Billing (later) | Plans, payment methods, invoices, usage; not present until implemented |
 
-## Detail pages
+### Project
 
-A detail page combines:
+| Page | Purpose |
+|---|---|
+| Project overview | Summary cards for resource counts/status, quotas/usage highlights, recent operations |
+| Project members | Project access list and roles; add/remove organization members; change project role |
+| Applications (planned) | List/manage application/container resources; create wizard; detail with releases/status/operations |
+| Databases (planned) | List/manage managed databases; create form; detail with status/connection info (restricted) and actions |
+| Usage & quotas | Current-period usage and limits in clear units; “figures may be indicative” before billing; quota-increase/contact route |
+| Operations | Filterable operation list |
+| Operation detail | Timeline, state, target/actor, safe error, request ID, links to resource |
+| Project settings | Name/description, danger zone (delete project with confirmation) |
 
-1. identity header: name, OpenStack ID, status, owning project;
-2. key attributes grouped by service semantics;
-3. related resources as links (flavor, image, network, volume attachments);
-4. applicable actions with confirmation;
-5. recent operations and failures for the resource;
-6. a raw JSON disclosure containing only the sanitized projection already
-   permitted to the user.
+### Account
 
-OpenStack IDs are selectable/copyable. Links to services that are unavailable
-in the deployment render as plain values.
+| Page | Purpose |
+|---|---|
+| Account profile | Display name, email, language, time zone |
+| Account security | Change password, active sessions/sign out others; MFA later |
+| Preferences | Default organization/project, table density, locale |
+
+Resource-specific CRUD pages depend on the approved PaaS catalog; documentation
+must be updated before adding nav items or promising capabilities.
+
+## Onboarding flow
+
+1. Sign-up in French or English; after email verification, user lands on
+   onboarding.
+2. User sees pending invitations (if any) and an option to create an
+   organization.
+3. Organization creation asks for name and slug, explains it contains projects
+   and members.
+4. After creation, an empty-state guide suggests creating the first project and
+   optionally inviting teammates.
+5. Creating the first project lands on the project overview with next steps
+   appropriate to role (e.g. deploy first application once that feature exists).
+
+Empty states explain what the object is and the next action; they do not show
+fake sample data as if real.
 
 ## Action flows
 
-### Form submission
+### Forms
 
-1. User opens a form from a list or detail page.
-2. Client-side validation provides immediate feedback where available.
-3. Submission posts to the server with session and CSRF protections.
-4. Server validates again through `console-core`, calls OpenStack and records an
-   operation.
-5. Success redirects to the operation or target detail page with a flash
-   message. Failure re-renders the form with field errors (for validation) or a
-   clear upstream error panel (for OpenStack rejection) preserving safe input.
+1. Server renders form with labels, help text, current values and CSRF hidden
+   token; French/English copy.
+2. Client-side validation may assist; server always validates.
+3. Mutation submits to Console BFF → domain → control plane.
+4. Success redirects to target/operation page with flash message. Validation
+   error re-renders form with input preserved (never passwords/tokens); upstream
+   error shows safe message/request ID.
+5. Destructive actions (delete project/resource, remove member, transfer
+   ownership, leave organization) require explicit confirmation naming the
+   target and consequence; confirm is not the default-focused action.
 
-### Destructive confirmation
+### Async operation feedback
 
-Stop, reboot, delete, detach and similar actions show a confirmation dialog or
-dedicated confirmation step that names the resource, scope and consequence.
-Hard delete requires explicit confirmation and never uses a default-focused
-"Confirm" button.
+- After acceptance, UI shows the operation state immediately (pending/queued)
+  and auto-refreshes via Topcoat server-driven updates when supported by the
+  pinned version, falling back to refresh button/standard polling page behavior.
+- Operation detail shows timeline, actor, target, resource link, request ID and
+  sanitized error. Never claim success for a non-terminal operation.
+- Failed operations include guidance (retry, contact support with operation ID)
+  in both languages.
 
-### Operation feedback
+### Role-aware UI
 
-- The operation page shows submitted, accepted/polling, succeeded, failed or
-  timed-out state with a timeline and request IDs.
-- While active, the page refreshes its status area using Topcoat's server-driven
-  update features when supported by the pinned version. If unavailable, a
-  normal refresh link/button and a small progressive-enhancement mechanism are
-  used.
-- Terminal failures render the OpenStack error title/message and request ID with
-  guidance to refresh authoritative state.
-- Operation pages never claim success solely because an HTTP call returned 202.
+- Hide actions the user cannot perform based on role/context, but backend always
+  rechecks.
+- Direct URL to forbidden resource returns 403/404 appropriately without leaking
+  whether a cross-tenant resource exists.
+- Last-owner constraints explain why transfer/removal is blocked.
 
-## Topcoat usage boundaries
+## Resource views (planned)
 
-- Use Topcoat's `view!` markup, components and layout system for all HTML.
-- Use signals for ephemeral local UI (dialog visibility, disclosure, filter
-  inputs) where it improves experience without hiding server validation.
-- Use server re-render shards for data that must update from the server (for
-  example operation status or filtered results) only after verifying their
-  behavior in the compatibility spike.
-- Vendored Topcoat UI components are copied into the web crate and may be
-  restyled; domain code never imports them.
-- Formatting uses Topcoat's formatter as part of the future CI checks.
+### Applications/containers
+
+- List: name, environment/status, current release/version, last operation,
+  updated time.
+- Detail: status, source/configuration summary, domains/endpoints, releases,
+  environment/secret references (values masked), operations and lifecycle
+  actions valid for state.
+- Create: guided form with only catalog-supported options; plan/price shown only
+  once catalog defined.
+
+### Managed databases
+
+- List: engine/version, plan, status, project, last operation.
+- Detail: status, connection endpoint/info with reveal/copy restricted to
+  authorized roles, backup policy if offered, operations and lifecycle actions.
+- Connection secrets fetched on demand, never embedded in list HTML/cache,
+  masked by default, copying explicitly audited if required.
+
+## Error and state patterns
+
+- **Empty:** distinguish no resources, filter no match, unavailable feature, or
+  temporary control-plane failure.
+- **Loading:** keep page structure; skeletons optional, semantic loading text.
+- **Stale/degraded:** show last known data with “could not refresh” and retry.
+- **Not available yet:** direct URL to unbuilt billing/feature returns 404/501
+  with explanation, not a mock page.
+- **Maintenance:** clear bilingual notice and sign-in/status link where needed.
 
 ## Accessibility
 
 Target WCAG 2.2 AA:
 
-- semantic landmarks, headings, table captions/scopes and form labels;
-- full keyboard operation, visible focus and logical focus order;
-- status changes and validation errors announced through appropriate live
-  regions where dynamic updates are used;
-- status not conveyed by color alone;
-- contrast checked for default and vendored component themes;
-- reduced-motion preferences respected for any transitions;
-- confirmation dialogs trap focus, restore focus on close and can be cancelled
-  with Escape;
-- timeouts and session expiry warn the user and allow re-authentication without
-  silently discarding unsaved form input where feasible.
+- semantic landmarks/headings, one `h1` per page, table headers/captions;
+- full keyboard operation, visible focus, skip link and logical focus order;
+- dialogs trap/restore focus, close with Escape and label titles/descriptions;
+- errors and async operation updates announced via appropriate live regions;
+- status not conveyed by color alone (text/icon);
+- 4.5:1 normal text contrast, 3:1 UI/focus boundaries; support zoom/reflow at
+  320px and 200% zoom; reduced-motion respected;
+- language switch updates `lang` attribute; French/English text expansion
+  accommodated in buttons/nav.
 
-## Responsive behavior
+## Responsive behavior and performance
 
-- Tables become horizontally scrollable or collapse secondary columns on narrow
-  screens; critical actions remain reachable.
-- Navigation collapses to a drawer with keyboard support.
-- Forms use single-column layout on narrow viewports.
-- No feature depends on hover.
+- Mobile: organization/project selectors become clear single-column header
+  controls; sidebar collapses to an accessible menu; tables scroll or become
+  cards; forms single-column; taps ≥44px.
+- Performance budgets: server-rendered pages with minimal client JS; Topcoat
+  assets content-hashed/cached; no third-party trackers/fonts by default;
+  budgets for LCP/CLS/INP documented alongside implementation and tested with
+  Lighthouse on representative pages. Forms/navigation remain usable if JS
+  fails.
 
-## Visual language
+## Privacy and analytics
 
-- Clean, dense operator UI using Topcoat UI primitives with a small design token
-  layer for spacing, color and status semantics.
-- Status colors: neutral (unknown), informational (transitional), success
-  (active/available), warning (degraded/stale), danger (error/disabled).
-- Icons accompany text labels; resource type icons are consistent across
-  sidebar, lists and details.
-
-## Deferred UI work
-
-- Service modules beyond the five core APIs.
-- Cross-project operator inventory views.
-- Saved filters and custom dashboards.
-- Guided server creation (networking/security group recommendations).
-- Embedded serial/VNC console access (requires careful proxy and authentication
-  design).
-- Internationalization and timezone preferences beyond the initial locale.
+- No third-party analytics/tracking in the initial Console. Operational metrics
+  are collected server-side without session recording or adtech.
+- Session cookie is strictly necessary for login; no marketing cookies.
+- If product analytics are added later, they require privacy review, bilingual
+  notice and data-minimization.

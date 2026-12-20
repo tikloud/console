@@ -2,33 +2,38 @@
 
 ## Current state
 
-This repository is documentation-only. There is no Cargo workspace, database
-migration, generated client or CI workflow yet. The first implementation task
-is the compatibility spike; the documents here are the design baseline it
-validates.
+Design documentation only. There is no Cargo workspace, Rust code, migration,
+generated asset, CI workflow or deployment configuration. The first
+implementation task is the compatibility spike; this document is the design
+baseline it validates.
+
+The Console is the Ti Kloud customer web application at `console.tikloud.org`,
+not a generic OpenStack dashboard. Product context is in the
+[global Ti Kloud documentation](https://github.com/tikloud/tikloud#documentation).
 
 ## Planned workspace layout
 
 ```text
 console/
 ├── crates/
-│   ├── console/                 # binary + web layer
+│   ├── console/                 # Console web binary and presentation
 │   │   ├── src/
 │   │   │   ├── main.rs
-│   │   │   ├── app/             # Topcoat pages/layouts
-│   │   │   ├── api/             # Axum /api/v1 and operational routes
-│   │   │   ├── middleware/      # sessions, CSRF, request IDs, security headers
-│   │   │   └── views/           # shared view models and components
-│   │   └── assets/
-│   └── console-core/            # framework-independent domain and persistence
+│   │   │   ├── app/             # Topcoat pages/layouts (account, orgs, projects)
+│   │   │   ├── api/             # Axum /api/v1 Console BFF + health
+│   │   │   ├── middleware/      # locale, session, CSRF, request IDs, headers
+│   │   │   └── views/           # view models, localized labels/components
+│   │   ├── assets/
+│   │   └── i18n/                # fr/en message catalogs, email templates
+│   └── console-core/            # domain + persistence + control-plane client
 │       ├── src/
-│       │   ├── identity.rs
-│       │   ├── clouds.rs
-│       │   ├── vault.rs
+│       │   ├── accounts.rs
 │       │   ├── sessions.rs
-│       │   ├── inventory.rs
+│       │   ├── organizations.rs
+│       │   ├── projects.rs
+│       │   ├── resources.rs
 │       │   ├── operations.rs
-│       │   ├── sync.rs
+│       │   ├── control_plane.rs
 │       │   ├── audit.rs
 │       │   └── preferences.rs
 │       └── migrations/
@@ -39,178 +44,148 @@ console/
 └── Topcoat.toml                  # if required by the pinned Topcoat version
 ```
 
-The exact files are illustrative. The dependency direction is not:
-`console-core` must remain free of Topcoat and Axum types.
+`console-core` must not depend on Topcoat or Axum. The control-plane API client
+is an adapter boundary; Console never imports OpenStack client crates for
+browser-facing operations. If a first slice co-locates control-plane modules,
+they live behind a separate API/service module and can be extracted later.
 
 ## Version policy
 
-- Application releases use independent semantic versions, starting at
-  `0.1.0` for the first executable release.
-- Documentation records the supported OpenStack release (`2026.2` initially)
-  and the pinned versions of the Rust clients.
-- Topcoat is pre-1.0 and experimental. Pin an exact version in `Cargo.toml`,
-  commit `Cargo.lock`, and treat major/minor Topcoat upgrades as deliberate
-  migrations with UI regression checks.
-- Axum, Tokio, Toasty and the OpenStack clients are pinned by lockfile.
-  Dependabot may propose grouped patch/minor updates; major updates require
-  review and tests.
-- The OpenStack clients are consumed by their GitHub release tags (for example
-  Nova `v34.1.0`), never by copying generated source into this repository.
+- Console application uses independent semantic versions starting at `0.1.0`
+  for the first executable release.
+- Supported OpenStack release (2026.2 initially) and client foundation versions
+  are recorded for control-plane compatibility; Console versions do not mirror
+  OpenStack service versions.
+- Topcoat is pre-1.0 and experimental: pin an exact version, commit
+  `Cargo.lock`, and treat Topcoat upgrades as deliberate UI migrations.
+- Dependabot may propose grouped patch/minor updates; major Topcoat/Axum/Toasty
+  upgrades require review and regression tests.
+- The Console is deployed at `console.tikloud.org`; the landing page is a
+  separate repository/product at `tikloud.org`.
 
 ## Compatibility spike
 
-The spike is a throwaway or small proof-of-concept branch/binary that answers
-concrete questions before production code starts. Exit criteria:
+Before production code, build a small proof-of-concept proving the risky
+assumptions:
 
-1. **Single process composition**
-   - A Topcoat application and an Axum `/api/v1` + `/healthz` route surface run
-     in one process with shared state.
-   - A request ID, tracing layer, security-header layer and body limit apply to
-     both page and API routes.
-   - Record the chosen composition pattern and any Topcoat/Axum constraints.
-2. **Session storage**
-   - A Topcoat session survives across requests using a custom store backed by
-     Toasty.
-   - Session rotation, expiry and deletion work.
-   - CSRF strategy is demonstrated for at least one HTML form and one JSON
-     mutation.
-3. **Toasty portability**
-   - The same model definitions and migrations run against SQLite and
-     PostgreSQL.
-   - JSON payload storage, composite unique constraints, indexes and
-     lease-style guarded updates behave correctly on both.
-   - Migration locking/behaviour with two workers is understood.
-4. **OpenStack client integration**
-   - `openstack-keystone` login works against a mock Keystone server and
-     supplies a `TokenProvider` consumed by Nova/Glance/Neutron/Cinder clients.
-   - A cache refresh lists one resource type from a mock service and writes a
-     projection through Toasty.
-   - A mutation records an operation, handles an error with request ID and
-     schedules a targeted refresh.
-5. **Assets and UI**
-   - Topcoat's asset pipeline and Tailwind setup build without a Node toolchain
-     (or the required Node tooling is documented if unavoidable).
-   - At least one interactive shard/signal pattern and one non-JavaScript form
-     fallback are verified.
-6. **Background work**
-   - A Tokio worker claims a Toasty-backed run, handles graceful shutdown and
-     is reclaimed after an abandoned lease.
+1. **Single-process web composition:** pinned Topcoat pages plus Axum
+   `/api/v1`/`/healthz` routes share state and middleware (request ID, tracing,
+   security headers, body limits).
+2. **Sessions and i18n:** a Ti Kloud-account-style session persisted through
+   Toasty; locale selection (`fr` default, `en`), locale-preserving language
+   switch and localized validation errors.
+3. **CSRF:** at least one HTML form and one JSON BFF mutation reject missing/
+   invalid tokens and cross-origin requests.
+4. **Toasty portability:** account/session/org/project/operation models and
+   migrations run on SQLite and PostgreSQL, including unique constraints,
+   composite tenant indexes, JSON projections and lease-style updates.
+5. **Control-plane boundary:** a typed API client adapter with service auth,
+   request ID propagation, error mapping and idempotency key support tested
+   against a mock server.
+6. **Async operation flow:** submit a mock provisioning action, persist/read an
+   operation, poll/refresh to terminal state and render its timeline.
+7. **Assets:** Topcoat Tailwind/asset build path without an unavoidable Node
+   runtime, or the required tooling documented if unavoidable.
 
-The spike result is recorded in a short decision note under `docs/decisions/`
-and reflected in these documents before implementation begins.
+The spike outcome is recorded in a decision note and reflected in these docs.
 
 ## Local development (planned)
 
-Once code exists, a typical local loop is expected to be:
+Once code exists:
 
-1. Configure the database URL and a development encryption key through
-   environment variables.
-2. Run migrations against a local SQLite file or a PostgreSQL container.
-3. Start the single console binary, optionally against a mock OpenStack server
-   or a development cloud.
-4. Run `cargo test` for domain and web tests.
+1. Configure database URL, encryption/signing keys, control-plane API base URL/
+   service credentials and public base URL (`http://localhost:...` in dev).
+2. Run Toasty migrations against SQLite (default) or a PostgreSQL container.
+3. Start the single Console binary with a mock control-plane server.
+4. Exercise sign-up (captured email/log transport in dev), organization/project
+   flows and operation polling.
+5. Run `cargo test` for domain/web tests.
 
-Exact commands and environment variable names will be added when the
-application scaffold exists. Secrets must not be committed, including
-development encryption keys or seeded cloud credentials.
+Environment variables/secrets are documented when the scaffold exists; no real
+customer/control-plane credentials in development or committed config.
 
 ## Testing strategy
 
 ### Domain unit tests
 
-- Intent validation (which actions are allowed for which resource states).
-- Scope isolation and cache query semantics.
-- Encryption/decryption round trips, key version selection and AAD binding.
-- Error classification from OpenStack status/body/request ID.
-- Freshness and backoff calculations with a controllable clock.
+- Account sign-up/verification/password reset rules and rate limits.
+- Organization membership/invitation/last-owner invariants.
+- Project slug uniqueness/tenant isolation.
+- Role permission matrix for organization/project actions.
+- Control-plane error/request ID mapping and operation state transitions.
+- Encryption/token hashing/AAD binding.
 
 ### Persistence tests
 
-- Run migrations from an empty database and from the previous schema version.
-- CRUD and query tests for every Toasty model with SQLite.
-- A smaller PostgreSQL suite running the same critical paths, including
-  concurrency/lease tests.
-- Tests that deleting/rebuilding a cloud's projections never touches another
-  cloud or project.
+- Migrations from empty/previous schema on SQLite and PostgreSQL.
+- CRUD/query tests for accounts, sessions, organizations, memberships,
+  invitations, projects, memberships, projections, operations, audit.
+- Tenant-isolation tests across organizations/projects.
+- Lease/claim concurrency tests for jobs/operation polling.
 
-### OpenStack adapter tests
+### Web/API tests
 
-- Use a mock HTTP server (for example `wiremock`) with captured/synthetic
-  OpenStack responses for Keystone, Nova, Glance, Neutron and Cinder.
-- Cover success, 4xx errors with request IDs, 429 with `Retry-After`, 5xx,
-  malformed responses, timeouts and cancellation.
-- Assert the exact `X-Auth-Token` header is sent by clients and never appears
-  in logs or error objects.
+- Axum BFF tests with `tower::ServiceExt` against ephemeral DB + mock control
+  plane.
+- Session cookie attributes, rotation, expiry, sign-out, CSRF/origin rejection.
+- Role-aware access: viewer/developer/admin/owner and cross-tenant denial.
+- Bilingual rendering: every customer-facing string has `fr` and `en`; language
+  switch preserves route; localized emails; missing-key CI failure.
+- Topcoat page/handler render tests where supported; optional browser smoke
+  tests later (sign-up→org→project→operation using mock services).
+- Security canary tests ensure passwords/tokens/secrets never appear in HTML,
+  JSON errors, logs or audit.
 
-### Web tests
+### Control-plane contract tests
 
-- Call Axum API routes through a `tower::ServiceExt` request against an
-  ephemeral database and mock OpenStack.
-- Test Topcoat handlers/pages for status, rendered key content, form errors and
-  redirects where the framework supports handler-level rendering tests.
-- Check cookie attributes, CSRF rejection, session fixation/rotation and
-  cross-cloud/cross-project isolation.
-- Browser-driven end-to-end tests (for example Playwright) are optional for the
-  first slice because of the additional runtime; if added, they cover login,
-  one list refresh, one action flow and sign-out with a mock OpenStack.
+- Mock control-plane server covers success, validation errors, quota exceeded,
+  401/403, 429/Retry-After, 5xx, timeout, idempotent duplicate and malformed
+  responses.
+- Error messages/request IDs are propagated safely without leaking provider
+  internals.
 
-### Live-cloud tests
+### Live tests
 
-Opt-in only, configured through environment secrets and a manual/scheduled
-workflow. They run read-only smoke checks by default and destructive actions
-only against disposable resources on a dedicated test project. Pull requests
-never require live OpenStack credentials.
+Not part of pull-request CI. Any live cloud/control-plane smoke tests are
+opt-in with dedicated disposable accounts, protected environment secrets and
+read-only defaults. No customer data.
 
-### Secret canary tests
+## Continuous integration (planned)
 
-Seed distinctive fake passwords/tokens and assert they never appear in
-rendered HTML, API errors, tracing output or audit records.
-
-## Continuous integration (planned, not created yet)
-
-Once the scaffold exists, per pull request CI should run:
+Once scaffold exists, per PR:
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - `cargo test --locked --workspace`
-- persistence tests against SQLite and a PostgreSQL service container
-- Topcoat formatting/asset checks once UI code exists
+- SQLite + PostgreSQL persistence/web tests
+- i18n message completeness checks (FR/EN keys, templates)
+- Topcoat formatting/asset checks once UI exists
 - `cargo doc --locked --workspace --no-deps`
-- dependency/license/advisory checks such as `cargo-deny`
-- documentation link checking for this repository's markdown
+- `cargo-deny` or equivalent advisory/license checks
+- Markdown link checks for docs
 
-Branch protection should require the CI job and pull requests. Dependabot should
-cover Cargo and GitHub Actions, grouped for minor/patch updates. Topcoat and
-Toasty upgrades should run the UI and persistence suites and never auto-merge.
+Branch protection requires CI and PRs; Dependabot covers Cargo/Actions once
+present. Topcoat/Toasty upgrades require UI/persistence tests and are never
+auto-merged.
 
-## Release process (planned)
+## Documentation maintenance
 
-- Tag releases as `vX.Y.Z` matching `Cargo.toml`.
-- Build and publish a container image only after the application exists and a
-  deployment design is reviewed.
-- Release notes summarize console changes and the supported OpenStack release
-  and client versions.
-- Database migrations are included in the release and must be forward-compatible
-  enough for rolling deployments, or the deployment guide must require a
-  maintenance window.
-
-## Documentation changes
-
-Keep design documents synchronized with implementation decisions. When the
-spike or implementation changes a decision:
-
-1. update the relevant document in the same pull request as the code change;
-2. add or update a decision record when the change alters a cross-cutting
-   choice;
-3. remove stale "planned" or "spike-dependent" labels once verified.
+- Console design lives in this repository; product scope/global tenancy/security
+  are summarized from `tikloud/tikloud`.
+- Public product facts (catalog, pricing, availability, legal wording) must be
+  updated in global docs first, then Console/landing copy.
+- Customer-facing docs/UI/emails are bilingual French/English; engineering docs
+  may be English-first.
+- Update this documentation when the compatibility spike or implementation
+  changes an assumption.
 
 ## Definition of ready for implementation
 
-- Compatibility spike exit criteria are met and recorded.
-- Pinned Topcoat/Axum/Toasty versions and composition pattern are known.
-- Toasty migration strategy is validated on both target databases.
-- The client facade methods needed for login, project switch and the first read
-  views exist in released client tags.
-- CI, Dependabot and branch-protection setup is approved for the new repository.
-- Security review signs off on session, CSRF and vault design before real
-  credentials are accepted.
+- Compatibility spike exit criteria met and recorded.
+- Control-plane boundary/API contract and identity ownership decided.
+- Launch PaaS resource type(s) approved for the first slice.
+- Toasty migration strategy validated on SQLite/PostgreSQL.
+- Security review of account/session/CSRF/role model and control-plane service
+  auth completed.
+- Bilingual content/i18n workflow and legal pages plan approved.
+- CI/Dependabot/branch protection approved for the new code repository state.

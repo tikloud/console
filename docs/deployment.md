@@ -2,199 +2,190 @@
 
 ## Status
 
-This document describes the intended deployment model before implementation.
-No container, Helm chart, systemd unit or migration tooling exists yet.
+Design documentation only. No container, Helm chart, systemd unit, migration
+tooling or deployment pipeline exists yet. The Console is intended to run at
+**`https://console.tikloud.org`**; the landing page at `https://tikloud.org` is
+a separate repository/product.
 
 ## Artifact and process model
 
-The application is expected to ship as a single Rust binary with embedded or
-packaged Topcoat assets. It serves:
+The Console is expected to ship as a single Rust binary with Topcoat assets,
+serving:
 
-- HTML pages and assets on the public origin;
-- Axum `/api/v1` endpoints;
+- Ti Kloud Console HTML pages and assets on `console.tikloud.org`;
+- Axum `/api/v1` Console BFF endpoints;
 - `/healthz` and `/readyz`;
-- background Tokio workers inside the same process.
+- Console-local background workers (email jobs, operation polling, cleanup).
 
-Topcoat and Axum must share one HTTP listener in the final design (see
-[`architecture.md`](architecture.md)). Running a second HTTP server for the API
-is not the intended deployment.
+The actual provisioning and OpenStack access happen in the **Ti Kloud control
+plane**, reached over a private/service-authenticated connection. Console does
+not hold OpenStack service credentials.
 
-SQLite deployments run one application process. PostgreSQL deployments may run
-multiple identical replicas behind a load balancer. Sessions, credentials,
-caches and jobs live in the database, so sticky sessions are not required for
-correctness.
+SQLite runs one process (local/test). Production uses PostgreSQL and may run
+multiple identical replicas behind a load balancer; sessions and jobs live in
+the database, so sticky sessions are not required for correctness. Operation
+polling must be leased/coalesced to avoid duplicate work across replicas.
 
-## Supported topologies
+## Supported topology
 
-### Single-node / local
+- One or more Console replicas (Rust binary) in a private network segment.
+- PostgreSQL (managed/HA preferred) with backups.
+- Ti Kloud control plane endpoint reachable over TLS/mTLS/service auth.
+- Transactional email provider/SMTP reachable with scoped credentials.
+- Reverse proxy/load balancer terminating TLS for `console.tikloud.org` and
+  forwarding trusted headers.
+- Outbound access only to required services; no direct customer browser access
+  to the control plane or OpenStack.
 
-- One console process.
-- SQLite database on a persistent local volume.
-- TLS terminated by a reverse proxy in front of the process, or local HTTP for
-  development only.
-- Suitable for evaluation and small single-operator installations.
+## Configuration
 
-### Production with PostgreSQL
-
-- One or more identical console replicas.
-- PostgreSQL with backups and a connection pool sized per replica.
-- All replicas run workers; database leases prevent duplicate execution.
-- Reverse proxy/load balancer terminates TLS and forwards the public host,
-  client address and request ID headers according to the trusted-proxy policy.
-- Outbound HTTPS access is required to each registered Keystone/OpenStack
-  endpoint (or through an operator-approved proxy).
-
-## Configuration model
-
-Configuration is provided through environment variables or a mounted config
-file, with secrets referenced separately from committed values. Names are
-illustrative and will be finalized with the scaffold.
+Provided via environment variables or mounted config, with secrets supplied by
+the deployment secret manager. Names are illustrative until scaffold exists.
 
 | Area | Examples | Notes |
 |---|---|---|
-| Listener | bind address, public base URL | Public URL is used for cookie/origin checks |
-| Database | driver, URL, pool size | SQLite path or PostgreSQL URL |
-| Encryption | active key ID, key material/secret reference, retired keys | Never place key material in the database or logs |
-| Sessions | cookie name, idle timeout, absolute timeout, secure flags | `__Host-` cookie requires HTTPS and Path=/ |
-| Proxy | trusted proxy CIDRs, forwarded header mode | Only trust forwarded headers from configured proxies |
-| Bootstrap admin | Keystone user IDs or initial bootstrap secret | Used to grant first console administrator |
-| Workers | concurrency per cloud/service, poll intervals, lease duration | Safe defaults; tune after observing upstream load |
-| Observability | log level/format, metrics address, tracing exporter | Secrets redacted; metrics/internal endpoints bound appropriately |
+| Public origin | `https://console.tikloud.org`, trusted proxy CIDRs | Used for CSRF/origin, cookie, email links |
+| Bind/listener | listen address, request limits, timeouts | Behind reverse proxy |
+| Database | PostgreSQL URL, pool size, migration lock | Separate DB/user from control plane if separate |
+| Encryption/signing | active key ID + secret material, retired keys | For persisted secrets/tokens where applicable |
+| Session | cookie name/domain, idle/absolute timeouts | `__Host-` cookie scoped to console.tikloud.org; HTTPS required |
+| Control plane | base URL, service auth credentials/certs, timeout/retry policy | Secret refs; never exposed to browser |
+| Email | provider/SMTP endpoint, sender domain, credentials, public base URL | SPF/DKIM/DMARC configured before launch |
+| Workers | poll intervals, concurrency, lease duration | Tuned to control-plane limits |
+| Observability | log level/format, metrics bind, tracing exporter | Redaction; internal endpoints restricted |
 
-Per-cloud settings (auth URL, interface, region, CA bundle) live in the
-database and are managed through the console, not in environment variables.
+No customer-supplied auth URLs or arbitrary provider endpoints are configured;
+the platform/control-plane endpoints are deployment configuration.
 
-## TLS and reverse proxy
+## DNS, TLS and cookies
 
-- Production requires HTTPS for the public origin. Session cookies are
-  `Secure`, `HttpOnly` and `__Host-` prefixed.
-- Set the public base URL explicitly; never derive it from an untrusted `Host`
-  header for CSRF/origin checks or password-reset-style links.
-- Trust `X-Forwarded-*` only when the immediate peer is in the configured
-  trusted-proxy list. Otherwise use the socket peer address and scheme.
-- Apply HSTS at the TLS-terminating proxy or the application, not both with
-  conflicting policies.
-- Request body limits must account for image upload streaming and be enforced
-  before buffering in memory.
-- Timeouts at the proxy must allow long-running uploads if they are supported,
-  or uploads should use a dedicated route with explicit limits.
+- Production canonical origin: `https://console.tikloud.org`. Landing page and
+  docs use separate hostnames; cookie scope is host-only (no parent-domain
+  wildcard unless explicitly required for SSO later).
+- TLS terminated at the load balancer/reverse proxy; HSTS enabled in production.
+- `__Host-` session cookie requires `Secure`, `Path=/`, no `Domain`; set over
+  HTTPS. `SameSite=Lax`, `HttpOnly` always.
+- Trust `X-Forwarded-*` only from configured proxies; never derive CSRF/origin
+  or email links from an untrusted Host header.
+- CSP/security headers set consistently at app/proxy; asset pipeline uses
+  content-hashed same-origin assets.
+- If organization SSO/custom domains are added later, cookie/domain isolation
+  must be redesigned and reviewed—do not broaden cookies casually.
+
+## Control-plane connectivity
+
+- Base URL and service authentication (mTLS or signed service credential) are
+  configured per environment; secrets rotated and never logged.
+- Console forwards actor account ID and organization/project context for every
+  customer operation; control plane verifies authorization against its
+  authoritative data—Console assertions are not blindly trusted.
+- Timeouts/retries are bounded; idempotency keys prevent duplicate provisioning
+  on retry. Health checks must not cause mutation.
+- A control-plane outage degrades Console data/actions honestly (503/stale
+  badges), not by showing empty/fake resource lists.
+- Network policy should restrict Console egress/ingress to DB, control plane,
+  email provider, observability and package/asset needs.
 
 ## Database lifecycle
 
-- Migrations are owned by the console and shipped with each release.
-- Production runs migrations as an explicit pre-deployment job or controlled
-  startup step with a database lock; application replicas must not race to
-  migrate.
-- Use expand/contract migrations for zero-downtime upgrades: add columns/tables
-  first, deploy code that writes both/reads new, remove old structures in a
-  later release.
-- The database user should own only the console database/schema and should not
-  have superuser privileges.
-- Back up local authoritative state (clouds, sessions, vault records,
-  operations, audit, preferences). Inventory cache may be rebuilt, but backing
-  it up reduces cold-start load.
+- Migrations ship with the Console and run as an explicit pre-deploy job/
+  controlled startup with a DB lock; replicas do not race migrations.
+- Expand/contract migrations for zero-downtime upgrades.
+- DB user owns only the Console database/schema, not superuser.
+- Back up Console authoritative data (accounts if local identity, sessions
+  optional, org/project data if Console-owned, invitations, preferences,
+  operations/audit as retained). Control-plane DB has its own backup/DR
+  ownership; do not rely on Console backup for platform tenancy/resources.
+- Restoring Console DB while control plane has newer state requires refresh/
+  reconciliation; projections are disposable.
 
-## Encryption keys
+## Encryption and keys
 
-- The data-encryption key (or a reference to a secret-manager value) is
-  provided at runtime. Losing all copies of the key makes encrypted session
-  credentials unrecoverable; sessions must re-authenticate.
-- Key rotation adds a new active key ID; new writes use it while existing
-  ciphertext remains decryptable with retired keys. A maintenance worker
-  re-encrypts records and removes a retired key only when no ciphertext
-  references it.
-- Database backups and encryption keys must be protected separately so a single
-  backup leak does not expose credentials.
-- Startup/readiness fails closed if the configured active key is unavailable
-  and encrypted state requires it.
+- Secrets stored by Console (if any) use AEAD with external key material; losing
+  keys means those secrets must be recreated/sessions re-authenticated.
+- Key rotation: add new active key, decrypt old with retired keys, re-encrypt in
+  maintenance worker, remove retired key only when unused.
+- Password hashes need no encryption key but require stable hash parameters.
+- Keep DB backups and encryption keys separated; readiness fails closed if
+  required keys are unavailable.
+- Control-plane/OpenStack credentials are not stored in Console; key management
+  for them belongs to the control plane.
 
-## Sessions and key rotation
+## Email deliverability and transactional sends
 
-- Session cookies are opaque; no secrets are stored client-side beyond the
-  random identifier.
-- Load balancers do not need session affinity.
-- Session cleanup runs periodically in workers; reads tolerate expired rows
-  until cleanup.
-- Rotating the encryption key does not require invalidating sessions; rotating
-  the session-signing configuration (if introduced) is documented separately.
+- Configure sender domain authentication (SPF/DKIM/DMARC) for
+  `console.tikloud.org`/configured mail domain before production.
+- Verification/reset/invitation emails use HTTPS links on the public origin,
+  expiring single-use tokens and bilingual templates.
+- Bounces/complaints handled with provider webhooks or monitored mailbox;
+  avoid sending to unverified/undeliverable addresses repeatedly.
+- Rate-limit sends per account/IP and monitor failures; email outage must not
+  block sign-in for already verified users unless verification is required.
 
-## Background workers
+## Background workers and scaling
 
-- All replicas can run sync, operation and maintenance workers.
-- Lease duration should exceed normal upstream latency and be renewed during
-  long paged syncs. On graceful shutdown, workers stop claiming new work,
-  finish or release current leases and exit within the termination grace
-  period.
-- Per-cloud concurrency limits are enforced in-process and coordinated through
-  persisted cooldowns; operators can tune limits to protect small OpenStack
-  installations.
-- Clocks on replicas must be synchronized because lease and freshness deadlines
-  are time-based.
+- All replicas may run workers; lease-based claiming in Toasty coordinates them.
+- Polling/refresh work is coalesced per operation/project to avoid thundering
+  herd on control plane.
+- Graceful shutdown stops claiming, finishes/releases leases within termination
+  grace period.
+- Replica clocks synchronized for lease/freshness deadlines.
+- Scale web/worker roles together initially; can split entry points later if
+  polling/email load requires separate workers.
 
 ## Health checks
 
 | Endpoint | Use | Behavior |
 |---|---|---|
-| `/healthz` | Load balancer liveness | `200` if process is running; no dependency calls |
-| `/readyz` | Load balancer readiness, deployment gates | `200` only when database is reachable, migrations are compatible and encryption configuration is usable; `503` otherwise |
-
-OpenStack outages should not fail readiness by default; the console can still
-serve cached data and report upstream failures in pages. An optional strict
-readiness mode may check critical upstreams if an operator requires it.
+| `/healthz` | Liveness | `200` if process running; no dependency calls |
+| `/readyz` | Readiness/deploy gates | `200` when DB reachable/migrated and required encryption/config valid; optionally critical control-plane reachability as configured; `503` with sanitized reason |
 
 ## Observability
 
-- **Logs:** structured JSON in production, with request/correlation ID, cloud
-  ID, project ID, operation/run ID and OpenStack request ID. Secrets redacted.
-- **Metrics:** HTTP request latency/status, login outcomes, sync lag/outcomes,
-  queue/lease counts, operation outcomes, upstream error classes and rate-limit
-  delays. Expose on an internal listener if the deployment model supports it.
-- **Tracing:** optional OpenTelemetry export; sanitize attributes and never
-  record auth headers or request bodies for credential endpoints.
-- **Audit:** stored in the database and queryable through the console; export
-  to an external SIEM is a future integration.
+- Structured JSON logs with console request ID, account/org/project IDs,
+  operation ID, control-plane request ID; no passwords/tokens/email content/
+  invitation links/OpenStack credentials.
+- Metrics: HTTP latency/status, sign-up/login/reset outcomes, invitation flow,
+  operation polling/results, control-plane errors/timeouts, email job outcomes,
+  queue/lease counts.
+- Optional OpenTelemetry tracing with redaction. Audit events stored in DB and
+  queryable; SIEM export later.
+- Alerts: control-plane error spikes, email failures, readiness failures,
+  provisioning failure rates, auth anomalies/rate limits.
 
-## Capacity planning
+## Capacity and performance
 
-Initial sizing should be validated with a representative cloud rather than
-assumed. Dominant costs are:
-
-- PostgreSQL connections and inventory row volume (dominated by servers,
-  ports/network projections and images per project);
-- concurrent OpenStack list calls and polling volume for transitional
-  resources;
-- image upload streaming bandwidth if enabled;
-- per-request token lookup/refresh from encrypted session state.
-
-Scale horizontally with more replicas once database and OpenStack concurrency
-limits are understood. Avoid increasing worker concurrency without also
-respecting OpenStack API rate limits.
+Dominant costs: DB rows for sessions/operations/audit, control-plane polling
+frequency, email sends, Topcoat asset/rendering. Start conservative with
+worker concurrency and poll rates; scale replicas with DB/control-plane limits.
+Avoid polling every active operation per replica without coalescing. Static
+assets served with immutable caching where possible.
 
 ## Backup and disaster recovery
 
-- Restore the database and encryption keys together, then verify `/readyz`.
-- After a restore, cached inventory may be stale; trigger refresh for configured
-  clouds.
-- Sessions restored from backup remain valid until expiry unless revoked;
-  administrative revocation and key rotation should be part of incident
-  response.
-- Document a restore test before treating backups as reliable.
+- Back up Console DB and encryption keys together; test restore and `/readyz`.
+- Define RPO/RTO before launch with Ti Kloud business/legal input.
+- Restore validation includes account login/session behavior, pending
+  operations reconciliation with control plane, email jobs deduplication.
+- Customer data/backups must stay within approved La Réunion/EU boundary; DR
+  region must be explicitly approved and documented to customers.
 
-## Upgrade and rollback
+## Upgrades and rollback
 
-- Application and database migrations are released together.
-- Because generated OpenStack client versions change independently, release
-  notes list the supported OpenStack release and client versions.
-- Rollback of the binary may require keeping the previous schema compatible;
-  destructive migrations should be deferred to a later release.
-- Topcoat upgrades should be deployed with a UI regression check and can be
-  rolled back independently of database state unless they require a schema
-  change.
+- Release binary and migrations together; destructive migrations deferred for
+  rollback compatibility.
+- Topcoat/Toasty/Axum upgrades verified by UI/persistence regression tests;
+  rollback binary where schema remains compatible.
+- Control-plane API version changes coordinate with Console deployments;
+  feature flags can disable unavailable catalog features.
+- Bilingual content changes reviewed/published together; broken translations
+  are defects.
 
 ## Not yet defined
 
-- Container image build/publishing and Helm charts.
-- Exact systemd/container runtime hardening options.
-- Multi-region active/active deployment.
-- Built-in high-availability for PostgreSQL (use an operator-managed database).
-- Network proxy configuration details for outbound OpenStack calls.
+- Container/Helm/systemd packaging and CI/CD pipeline.
+- Hosting provider/data-center in La Réunion, network topology and exact DR.
+- Payment/billing infrastructure (later phase).
+- Public API gateway/token management for Ti Kloud automation (separate from
+  Console).
+- Organization SSO/custom-domain cookie architecture (later).

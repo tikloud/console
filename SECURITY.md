@@ -2,39 +2,43 @@
 
 ## Reporting a vulnerability
 
-Do not open a public issue for a suspected security vulnerability.
+Do not open a public issue for a suspected security vulnerability in the Ti
+Kloud Console. Use GitHub's private vulnerability reporting for this repository
+if enabled, or contact the Ti Kloud maintainers privately through the `tikloud`
+organization.
 
-Use GitHub's private vulnerability reporting for this repository if enabled, or
-contact the maintainers privately through the `tikloud` organization. Include:
+Include:
 
-- affected component and version/commit;
-- deployment details relevant to the issue (database, reverse proxy, configured
-  OpenStack release);
-- reproduction steps or a proof of concept;
-- potential impact, especially whether credentials, session tokens or
-  cross-project data could be exposed.
+- affected component/commit or deployed Console feature;
+- reproduction steps or proof of concept;
+- potential impact, especially account takeover, cross-organization/project
+  access, credential exposure or control-plane compromise.
 
-Please avoid including real OpenStack credentials, tokens or production data in
-reports. Use synthetic values where possible.
+Do not include real customer data, passwords, tokens, invitation links or
+OpenStack credentials. Use synthetic values where possible.
 
-## Security-sensitive areas
+## Scope
 
-This repository currently contains design documentation. Once implementation
-exists, the highest-risk areas are expected to be:
+This repository currently contains design documentation for
+`console.tikloud.org`. Once implementation exists, security-sensitive areas
+include:
 
-- Keystone credential handling and session issuance;
-- encrypted credential storage and key handling;
-- CSRF, cookie and origin validation;
-- isolation between clouds, projects and sessions;
-- SSRF and TLS handling for administrator-registered cloud endpoints;
-- audit/log redaction of tokens and secrets;
-- image upload handling and request-size limits;
-- authorization decisions delegated to OpenStack.
+- Ti Kloud accounts, sign-up/login, email verification and password reset;
+- sessions, cookie handling, CSRF and Origin validation;
+- organization/project roles and tenant isolation;
+- invitation tokens and membership changes;
+- control-plane service authentication and request context;
+- encrypted secrets and token/password hashing;
+- audit/log redaction and email link safety;
+- billing/payment data when that later phase is designed;
+- deployment at `console.tikloud.org` (TLS, headers, dependencies).
 
-Design details are in [`docs/authentication-security.md`](docs/authentication-security.md).
+The design threat model is in
+[`docs/authentication-security.md`](docs/authentication-security.md). Organization
+security/compliance goals are in
+[`tikloud/tikloud`](https://github.com/tikloud/tikloud/blob/main/docs/security-compliance.md).
 
 ## Supported versions
 
-Security fixes are applied to the latest released version once releases exist.
-Before the first executable release, security reports apply to the current
-`main` design and documentation.
+No executable Console release exists yet. After launch, security fixes apply to
+the currently deployed production version and `main`.

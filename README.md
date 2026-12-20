@@ -1,139 +1,104 @@
-# console
+# Ti Kloud Console
 
-A Horizon-style web console for OpenStack, designed around a Rust stack:
-**Tokio, Axum, Topcoat and Toasty**.
+**English** | [Français](README.fr.md)
 
-> **Status: design phase.** This repository currently contains documentation
-> only. There is no application code, build configuration, database schema or
-> deployment artifact yet. The compatibility spike described in
-> [`docs/development.md`](docs/development.md) must happen before implementation
-> commitments are treated as final.
+**`console.tikloud.org`** is the planned Ti Kloud web application where
+customers manage their **organizations, members, projects and PaaS resources**.
 
-## Purpose
+> **Status: design phase.** This repository contains documentation only. There
+> is no Console code, database schema, build configuration, deployment or public
+> Console website yet. The design must pass the compatibility spike described
+> in [`docs/development.md`](docs/development.md) before implementation starts.
 
-`console` is intended to give OpenStack operators and project users a focused
-web interface for everyday cloud work: inspect project resources, submit common
-lifecycle actions, follow asynchronous operations and understand failures,
-without requiring a separate JavaScript application stack.
+## Product context
 
-It is a **client of OpenStack's existing APIs**, not a replacement for any
-OpenStack service. It uses the Rust clients maintained under the
-[`tikloud`](https://github.com/tikloud) organization and keeps OpenStack as the
-source of truth.
+Ti Kloud is a managed **PaaS cloud provider based in La Réunion**. Customers use
+Ti Kloud through the Console and future platform API; they do not receive
+OpenStack credentials or manage raw OpenStack resources.
 
-The first product slice covers:
+The Console is:
 
-- **Keystone** — login, project scope and service catalog
-- **Nova** — servers, flavors and server lifecycle actions
-- **Glance** — images and image lifecycle actions
-- **Neutron** — networks, subnets and routers
-- **Cinder** — volumes and snapshots
+- a multi-tenant SaaS web application for **Ti Kloud accounts**;
+- the place to create organizations, invite members, assign roles, create and
+  switch projects, view quotas/usage and deploy/manage PaaS resources;
+- **bilingual French + English**, with French as the default customer language;
+- backed by the **Ti Kloud control plane/platform API** for provisioning,
+  tenancy, quotas, operations and OpenStack access;
+- built on the planned Rust stack: **Tokio, Axum, Topcoat and Toasty**.
 
-Placement is used indirectly by Nova and quota views. Additional services become
-feature modules after the first slice is stable.
+The Console is **not** a Horizon clone, a raw OpenStack dashboard, a Keystone
+login screen, the control plane itself, or a billing product in its first
+release. Billing is a later phase.
 
-## Technology stack
+## Planned experience
 
-| Technology | Role in `console` | Notes |
-|---|---|---|
-| **Tokio** | Async runtime, background synchronization and graceful shutdown | Foundation for the whole process |
-| **Axum** | HTTP server foundation, JSON `/api/v1`, health endpoints and Tower middleware | Lives at the web boundary |
-| **Topcoat** | Server-rendered reactive HTML UI, routing, assets and components | Early-stage; kept behind the web layer and pinned |
-| **Toasty** | Async persistence for sessions, encrypted secrets, inventory cache, jobs, preferences and audit records | PostgreSQL in production, SQLite for local work/tests |
-| **OpenStack clients** | Typed calls, authentication, endpoint discovery and error details for OpenStack APIs | Existing repositories in `tikloud` |
+1. Create a Ti Kloud account and verify the email address.
+2. Create or join an organization.
+3. Invite members and assign organization/project roles.
+4. Create projects and view project overview, quotas and usage.
+5. Deploy and manage managed PaaS resources (applications/containers and
+   managed databases as the launch catalog is finalized).
+6. Follow asynchronous operations, failures and audit activity.
+7. Add billing, plans and invoices in a later phase.
 
-Topcoat is built on Axum. The intended deployment is **one process and one
-binary** serving both the Topcoat pages and the Axum API surface. The exact
-composition mechanism is a compatibility-spike item; see
-[`docs/architecture.md`](docs/architecture.md).
+The customer-facing language defaults to French and can switch to English. All
+user-facing strings, emails and product docs are designed for both languages.
 
-## Architecture at a glance
+## High-level architecture
 
 ```text
-Browser
-   │
+Browser — console.tikloud.org (FR / EN)
+   │  Ti Kloud account session (opaque cookie)
    ▼
-Topcoat pages  ──►  Axum /api/v1 and operational endpoints
-   │                         │
-   └────────────┬────────────┘
-                ▼
-        console-core domain layer
-   identity · inventory · operations · sync · vault · audit
-                │
-        ┌───────┴────────┐
-        ▼                ▼
-   Toasty database   OpenStack APIs
-   (cache + state)   (source of truth)
+Console web app
+   ├── Topcoat pages & components (server-rendered, reactive)
+   ├── Axum /api/v1 Console BFF endpoints & health routes
+   ├── Console domain services + Toasty persistence (PostgreSQL)
+   └── control-plane/platform API client
+          │
+          ▼
+Ti Kloud control plane / platform API (service boundary; repo/deployment open)
+   ├── organizations/projects authority, quotas, operations, audit, usage
+   ├── PaaS provisioning orchestrator
+   ├── encrypted OpenStack service credentials (never sent to browsers)
+   └── Rust OpenStack clients → OpenStack infrastructure
 ```
 
-- **`console` web crate** — Topcoat views/components, Axum routes, middleware
-  and static assets.
-- **`console-core` domain crate** — framework-independent services, Toasty
-  models and migrations, credential encryption, sync workers and job
-  execution.
+The Console never authenticates customers with Keystone and never sends
+OpenStack tokens to the browser. OpenStack is an internal execution layer.
 
-Topcoat does not appear in the domain layer. OpenStack remains authoritative
-for every resource, permission and lifecycle state.
+See [`docs/architecture.md`](docs/architecture.md).
 
 ## Documentation
 
-| Document | What it covers |
+| Document | Contents |
 |---|---|
-| [`docs/product-scope.md`](docs/product-scope.md) | Users, MVP capabilities, later modules and explicit non-goals |
-| [`docs/architecture.md`](docs/architecture.md) | Components, boundaries, request flows and technology responsibilities |
-| [`docs/authentication-security.md`](docs/authentication-security.md) | Keystone login, sessions, CSRF, credential encryption and audit |
-| [`docs/data-model.md`](docs/data-model.md) | Toasty entities, cache semantics, multi-cloud isolation and database choices |
-| [`docs/synchronization.md`](docs/synchronization.md) | Background refresh, stale reads, operation tracking, retries and rate limits |
-| [`docs/web-interface.md`](docs/web-interface.md) | Page map, navigation, resource views, action flows and accessibility |
-| [`docs/http-api.md`](docs/http-api.md) | Axum endpoint conventions, errors, pagination and versioning |
-| [`docs/development.md`](docs/development.md) | Planned workspace layout, compatibility spike, testing and CI expectations |
-| [`docs/deployment.md`](docs/deployment.md) | Process model, configuration, databases, keys, TLS and observability |
-| [`docs/decisions/0001-console-architecture.md`](docs/decisions/0001-console-architecture.md) | Architecture decision record for the console design |
-| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting and security-sensitive design areas |
-
-## What this repository deliberately does not contain yet
-
-- No Rust source, `Cargo.toml` or lockfile
-- No database schema or migrations
-- No generated OpenStack client code
-- No GitHub Actions workflows or Dependabot configuration
-- No container image, Helm chart or deployment scripts
-
-Those arrive only after the design is reviewed and the Topcoat/Axum/Toasty
-compatibility spike establishes the constraints recorded in
-[`docs/development.md`](docs/development.md).
+| [`docs/product-scope.md`](docs/product-scope.md) · [Français](docs/product-scope.fr.md) | Users, workflows, MVP scope, billing-later boundary and non-goals |
+| [`docs/architecture.md`](docs/architecture.md) | Console, control plane, OpenStack, identity and runtime boundaries |
+| [`docs/authentication-security.md`](docs/authentication-security.md) | Ti Kloud accounts, sessions, CSRF, org roles, encryption, audit and threat model |
+| [`docs/data-model.md`](docs/data-model.md) | Toasty entities for accounts, organizations, projects, resources, operations, usage and later billing |
+| [`docs/synchronization.md`](docs/synchronization.md) | Provisioning orchestration, operations, status polling, quotas/usage refresh and retries |
+| [`docs/web-interface.md`](docs/web-interface.md) | Page map, onboarding, org/project navigation, resource views, bilingual UX and accessibility |
+| [`docs/http-api.md`](docs/http-api.md) | Console BFF API conventions; distinct from the future public Ti Kloud API |
+| [`docs/development.md`](docs/development.md) | Planned workspace, compatibility spike, i18n and testing |
+| [`docs/deployment.md`](docs/deployment.md) | Deployment at `console.tikloud.org`, control-plane connectivity, database, keys and observability |
+| [`docs/decisions/0001-console-architecture.md`](docs/decisions/0001-console-architecture.md) | ADR for the Ti Kloud Console architecture |
+| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting |
 
 ## Related repositories
 
-| Repository | Relationship |
-|---|---|
-| [`tikloud/openstack-rust`](https://github.com/tikloud/openstack-rust) | Shared session, token-provider, catalog and error primitives; generator tooling |
-| [`tikloud/openstack-keystone-rs`](https://github.com/tikloud/openstack-keystone-rs) | Keystone v3 authentication and raw API surface |
-| [`tikloud/openstack-nova-rs`](https://github.com/tikloud/openstack-nova-rs) | Compute API client |
-| [`tikloud/openstack-glance-rs`](https://github.com/tikloud/openstack-glance-rs) | Image API client |
-| [`tikloud/openstack-neutron-rs`](https://github.com/tikloud/openstack-neutron-rs) | Networking API client |
-| [`tikloud/openstack-cinder-rs`](https://github.com/tikloud/openstack-cinder-rs) | Block Storage API client |
+- [Global Ti Kloud documentation](https://github.com/tikloud/tikloud#documentation)
+- [Ti Kloud landing page design](https://github.com/tikloud/landing-page#readme)
+- [Rust OpenStack client foundation](https://github.com/tikloud/openstack-rust#readme)
 
-The console consumes released client tags; it does not vendor generated clients
-or modify them in place.
+## Not in this repository yet
 
-## Design status
-
-The documents distinguish between:
-
-- **Decided for the design** — constraints and choices this design assumes.
-- **Planned** — behavior the implementation should provide, subject to change.
-- **Spike-dependent** — details that must be verified against the pinned
-  Topcoat, Axum, Toasty and OpenStack client versions before coding begins.
-
-See [`docs/development.md`](docs/development.md) for the spike checklist.
-
-## Contributing and security
-
-Contributions are expected to follow the architecture and scope documents.
-Report security issues privately as described in [`SECURITY.md`](SECURITY.md),
-not in public issues.
+- Rust source, `Cargo.toml`, migrations, generated assets
+- Control-plane implementation
+- Billing/payment integrations
+- CI, Dependabot, deployment configuration or DNS
 
 ## License
 
 Apache-2.0. OpenStack is a registered trademark of the OpenInfra Foundation.
+Ti Kloud is an independent project and is not an official OpenStack project.

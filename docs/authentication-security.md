@@ -2,221 +2,198 @@
 
 ## Security objectives
 
-1. OpenStack credentials and tokens never reach browser JavaScript, HTML,
-   logs, error pages or audit records.
-2. Every request is scoped to an authenticated console session, one cloud and
-   one Keystone scope.
-3. OpenStack remains the authority for resource permissions. Local state cannot
-   grant access to an OpenStack resource.
-4. An attacker who obtains a database snapshot does not obtain plaintext
-   credentials or reusable session tokens.
-5. State-changing requests are protected against cross-site request forgery and
-   cross-origin form submission.
-6. The blast radius of a compromised cloud registration is limited by explicit
-   administrator management and outbound-network controls.
+1. Customers authenticate to Ti Kloud with a **Ti Kloud account**. They never
+   receive or handle Keystone credentials, OpenStack tokens or infrastructure
+   secrets.
+2. Every Console request is scoped to an account and (where applicable) an
+   organization/project; authorization is enforced server-side by the control
+   plane/domain layer.
+3. An attacker with a Console database snapshot does not obtain plaintext
+   passwords, reusable session tokens, invitation tokens or OpenStack service
+   credentials.
+4. State-changing requests are protected against CSRF and cross-origin form
+   submission.
+5. Provisioning and provider calls happen only in the control plane with
+   least-privilege, encrypted, rotated service credentials.
+6. Audit logs explain who changed what without storing secrets.
+7. Customer-facing security communication is bilingual French/English and never
+   overstates certifications or guarantees.
 
-## Keystone authentication
+## Ti Kloud accounts
 
-### Initial methods
+### Sign-up and verification
 
-- **Password authentication** with user name or ID, password, optional user
-  domain and requested project/domain scope. This is the first implemented flow.
-- **Application credentials** as a second method after the password flow is
-  stable. Application credentials are already scoped; project switching does
-  not apply to them.
+- Sign-up collects email, password, display name and locale preference (`fr`
+  default, `en`).
+- Account is unusable for sensitive actions until email is verified through a
+  single-use, expiring verification token.
+- Responses avoid account enumeration: sign-up/login/reset return generic
+  responses for existing/non-existing emails as appropriate; rate limits apply
+  per IP/account.
+- Passwords are hashed with an adaptive password hash (planned Argon2id or
+  equivalent reviewed library) with per-password salt and configuration
+  parameters stored with the hash. Passwords never appear in logs.
+- Password policy follows current guidance (minimum length, breached-password
+  checks if available) rather than arbitrary composition rules.
+- Password reset tokens are single-use, short-lived, stored hashed and invalidate
+  other sessions as decided/communicated.
 
-### Flow
+### Alternatives and extensions
 
-1. The sign-in page submits `cloud_id`, credentials and requested scope to the
-   server over HTTPS.
-2. `console-core::identity` calls Keystone through the `openstack-keystone`
-   client and validates:
-   - the token response contains `X-Subject-Token`;
-   - the token's project/domain scope matches the requested scope;
-   - the token expiry is in the future;
-   - the service catalog contains the services needed for the requested page.
-3. The console creates a local session and stores an encrypted credential
-   record needed to refresh or re-authenticate.
-4. The browser receives only an opaque session cookie.
-5. The sign-in result is audited with cloud, Keystone user ID, project ID and
-   outcome; the password and token are never written to the audit record.
+- **Passkeys/WebAuthn or TOTP MFA**: planned security enhancements; design
+  account recovery carefully before enabling.
+- **Organization SSO (OIDC/SAML)** and SCIM provisioning: later phase. Accounts
+  still map to Ti Kloud users/organization memberships.
+- An external OIDC identity provider may replace local password storage as long
+  as the product/UX remains Ti Kloud accounts; the auth adapter is a domain
+  boundary, not hardcoded into Topcoat views.
+- **No Keystone login in the Console.** Keystone exists only behind the control
+  plane as the infrastructure identity layer.
 
-Unscoped tokens are accepted only for flows that intentionally need them (for
-example, discovering projects available to a user). They cannot access
-project-scoped services.
+## Sessions
 
-### Project switching
+Topcoat provides session primitives with bring-your-own storage; Ti Kloud owns
+the authentication policy. Sessions are persisted through Toasty.
 
-A user can switch to another project authorized by Keystone without creating a
-new local console login. The domain layer re-authenticates or re-scopes through
-Keystone, then replaces the session's token context and rotates the session ID.
-Cached inventory is keyed by project, so switching projects must never show the
-previous project's rows.
-
-### Sign-out
-
-Sign-out must:
-
-- delete the local session record;
-- clear the session cookie;
-- drop the in-memory token cache for that session;
-- attempt Keystone token revocation if a revocation endpoint is available;
-- remove encrypted credentials when they are no longer needed for another
-  active session, unless the user explicitly enabled persistent sign-in;
-- write an audit event.
-
-If Keystone revocation fails, the local session is still invalidated and the
-failure is recorded for operators.
-
-## Session design
-
-Topcoat provides session primitives with bring-your-own storage; the console
-owns authentication policy. The session store is backed by Toasty.
-
-### Cookie and identifier rules
-
-- Cookie name uses the `__Host-` prefix in production (for example
-  `__Host-console_session`), with `Secure`, `Path=/`, no `Domain` attribute and
-  `HttpOnly`.
-- `SameSite=Lax` for normal navigation; state-changing requests additionally
-  require a CSRF token.
-- The cookie value is a random 256-bit session identifier. The database stores
-  only a SHA-256 hash of that identifier, so a database leak does not yield
-  usable cookies.
-- Session IDs rotate on successful sign-in, project switch and privilege
-  change. The old ID is invalidated immediately.
-- Idle and absolute timeouts are configurable. The planned defaults are 12
-  hours idle and 7 days absolute; expired sessions are rejected and purged by a
-  worker.
-
-### Session contents
-
-The local session record stores references and metadata, not raw secrets:
-
-- hashed session ID and CSRF secret;
-- Keystone user ID, project ID and domain ID (when scoped);
-- cloud connection ID and selected region/interface;
-- encrypted credential reference;
-- created, last-seen, idle-expiry and absolute-expiry timestamps;
-- authentication method and token expiry metadata.
-
-The session token is the session identifier itself; it has no meaning outside
-this console.
+- Cookie: `__Host-console_session` (or equivalent `__Host-` name) with `Secure`,
+  `HttpOnly`, `Path=/`, no `Domain`, `SameSite=Lax`; set on
+  `console.tikloud.org` over HTTPS.
+- Session identifier: at least 256 bits random; database stores only a SHA-256
+  hash so DB leaks do not yield usable cookies.
+- Rotate session ID on sign-in, email verification, password change and
+  privilege change; invalidate old ID.
+- Idle and absolute timeouts configurable (initial planned defaults: 12 hours
+  idle, 7 days absolute); expired sessions rejected and cleaned by worker.
+- Session stores account ID, active organization/project IDs, roles snapshot or
+  reference, locale, CSRF secret/reference and timestamps. Roles are
+  re-evaluated from current membership/control plane on sensitive actions, not
+  trusted solely from stale session data.
+- Sign-out deletes session, clears cookie and drops CSRF/session state.
+- Session listing/revocation ("sign out other sessions") is a planned account
+  security feature.
 
 ## CSRF and browser protections
 
-- All state-changing HTML forms carry a synchronizer CSRF token bound to the
-  session and verified server-side before the domain call.
-- JSON endpoints require the session cookie plus either a CSRF header or an
-  authenticated non-browser client token, according to the API authentication
-  model chosen for automation. Cookie-authenticated JSON is protected the same
-  way as forms.
-- Mutating requests check `Origin`/`Referer` against the configured public base
-  URL and reject cross-site `Sec-Fetch-Site` values where present.
-- Responses set Content-Security-Policy, X-Content-Type-Options, Referrer-Policy,
-  frame-ancestors restrictions and HSTS when served over HTTPS.
-- Topcoat/asset responses do not allow inline third-party scripts. Assets are
-  served from the application origin with content-hashed URLs.
-- Login and sensitive action endpoints are rate-limited per source and session
-  to slow credential stuffing and brute force.
-
-## Credential and token storage
-
-### Encryption
-
-- Secrets are encrypted with an AEAD cipher (planned: XChaCha20-Poly1305 with
-  256-bit keys). Key identifiers are stored alongside ciphertext to support
-  rotation.
-- The data encryption key is supplied by the environment or a secret manager
-  through a dedicated configuration value, never committed to the database or
-  source tree. A future deployment guide covers key rotation and re-encryption.
-- Additional authenticated data binds ciphertext to its purpose, cloud ID and
-  user/session scope so records cannot be transplanted between contexts.
-- If a deployment requires FIPS-approved cryptography, AES-256-GCM is the
-  alternative; algorithm choice is part of deployment review.
-
-### Retention
-
-- By default, credentials needed to refresh a token are retained only while
-  the session is active and deleted at logout or expiry.
-- Optional persistent sign-in retains encrypted credentials across browser
-  sessions until the user signs out, an administrator revokes access or the
-  credential expires.
-- Access tokens are cached only in memory for the active session process.
-  They are not persisted to disk or browser storage.
-- Application-credential secrets follow the same rules as passwords and are
-  redacted everywhere.
-
-### Token provider
-
-`console-core` supplies a session-scoped implementation of
-`openstack_core::TokenProvider`:
-
-- resolves the cloud connection, region and interface;
-- loads/decrypts credentials only when a refresh is required;
-- uses `KeystoneAuth` (or its successor) to obtain and cache a token;
-- invalidates the cache on a rejected token and retries authentication once
-  through the normal domain path;
-- never logs the token or includes it in error displays.
-
-## Cloud registration and outbound requests
-
-- Only console administrators may create or modify cloud connections.
-- Auth URLs are validated as HTTPS (HTTP allowed only for explicit local
-  development), and administrators should be able to restrict allowed hosts
-  and ports to reduce SSRF risk from a malicious registration.
-- TLS certificate verification is enabled by default. A per-cloud custom CA
-  bundle can be configured. Insecure TLS verification is a development-only
-  setting and must be refused in production mode.
-- Redirects on authenticated OpenStack requests are not followed blindly;
-  redirect handling must not forward `X-Auth-Token` to a different host.
-- Outbound connections use bounded timeouts and connection pools per cloud.
+- HTML forms include a synchronizer CSRF token bound to the session and checked
+  server-side before any domain mutation.
+- JSON Console endpoints authenticated by cookie require CSRF header/token and
+  origin checks. CORS is disabled by default; cross-origin use requires an
+  explicit allowlist.
+- Mutating requests validate `Origin`/`Referer` against the configured public
+  origin (`https://console.tikloud.org`) and reject cross-site
+  `Sec-Fetch-Site` values.
+- Responses set Content-Security-Policy, `X-Content-Type-Options: nosniff`,
+  Referrer-Policy, frame-ancestors restrictions and HSTS in production.
+- Login, sign-up, password reset and invitation endpoints are rate-limited per
+  source/account/email with generic responses and audit of failures.
+- Topcoat views escape untrusted text by default; no raw HTML insertion of
+  user/provider-supplied names/descriptions. Rich content/email templates are
+  rendered from reviewed templates with context escaping.
 
 ## Authorization model
 
 | Layer | Responsibility |
 |---|---|
-| Keystone/OpenStack policy | Authoritative decision for every resource read or action |
-| Console access policy | Who may sign in, register clouds and use administrative views |
-| Session binding | Restricts every domain call to the session's cloud and project |
-| UI affordances | Hide actions that are obviously unavailable; never a security boundary |
+| Ti Kloud account/session | Who is authenticated |
+| Organization roles | Manage organization, members, invitations, projects, settings |
+| Project roles | Access/manage resources and operations within one project |
+| Control plane | Authoritative enforcement of tenancy, quotas and provisioning decisions |
+| UI | Hides unavailable actions for clarity; never the security boundary |
 
-The console does not copy OpenStack policy files or attempt to evaluate them
-locally. If OpenStack denies an action, the console displays the failure with
-its request ID.
+Detailed role matrix is in
+[global tenancy documentation](https://github.com/tikloud/tikloud/blob/main/docs/tenancy.md).
+Cross-organization and cross-project access tests are mandatory for every
+query/action.
+
+## OpenStack and service credentials
+
+- Customers do not possess OpenStack credentials or tokens.
+- The **control plane** holds OpenStack authentication:
+  - per Ti Kloud project, isolated Keystone project/tenant and scoped service
+    credentials where possible;
+  - service credentials are encrypted at rest and stored in a secret vault
+    separate from browser/Console data;
+  - tokens are cached only in control-plane memory and never returned in API
+    responses;
+  - credentials are rotated, revoked on project deletion and never logged.
+- Console does not import OpenStack service clients for customer actions; it
+  calls the control-plane API using a service-to-service credential/identity
+  (mTLS, signed service token or equivalent decided in architecture). The
+  control-plane API must validate both the calling Console service and the
+  acting user's tenant/role context.
+- A compromised Console process must not yield arbitrary cross-tenant access:
+  control-plane calls carry explicit constrained context/authorization, not a
+  superuser token that can be replayed for any tenant.
+
+## Credential and secret storage
+
+- Ti Kloud passwords: adaptive password hash only, never reversible storage.
+- Session IDs and invitation/verification/reset tokens: hashed at rest where
+  verification permits; token values only in the delivered link/email.
+- Application secrets persisted by Console (if any control-plane/service
+  credentials are needed): AEAD encryption (planned XChaCha20-Poly1305, or
+  AES-256-GCM for FIPS requirements) with key IDs, external key material and
+  associated data binding purpose/tenant.
+- Access tokens/service credentials never stored in browser storage or page
+  markup.
+- Retention: expired sessions/tokens purged; account deletion and organization
+  deletion follow documented retention rules.
+- Encryption keys are supplied via environment/secret manager, rotated
+  separately; DB backups and keys protected independently.
+
+## Cloud/control-plane boundary security
+
+- Console reaches the control plane over TLS with service authentication and
+  request context; no direct browser-to-control-plane privileged calls.
+- Control-plane URLs/credentials are deployment configuration, not user input;
+  customers do not register arbitrary provider/auth URLs, so the Console does
+  not expose an SSRF surface through cloud registration.
+- Outbound requests from the control plane to OpenStack use allow-listed
+  internal endpoints, verified TLS, bounded timeouts and no token forwarding
+  across redirects/hosts.
+- Provider error messages shown to customers are sanitized; diagnostic details
+  with sensitive topology/provider info stay in protected logs.
 
 ## Audit and logging
 
-Audit events include:
+Audit events include actor account ID, organization, project, action, target,
+outcome, timestamp, Console request ID and relevant control-plane/provider
+request ID. Events cover sign-in/out, password/email changes, invitations and
+role/membership changes, project changes, resource actions, support/staff
+access and settings changes.
 
-- actor (local user/session and Keystone user ID);
-- cloud, project and scope;
-- action name and target resource identifiers;
-- timestamp, outcome and OpenStack request ID;
-- sanitized error summary.
+Never log: passwords, password-reset/verification/invitation tokens, session
+IDs, CSRF tokens, OpenStack service credentials/tokens, payment data (later), or
+raw secret-bearing request bodies. Use structured redaction and canary-secret
+tests.
 
-Audit events never include passwords, application-credential secrets, bearer
-tokens, raw auth headers, private keys or full request bodies for secret-bearing
-endpoints. Structured logs use redaction wrappers and tests assert that known
-canary secrets never appear in rendered logs.
+## Email and notifications
+
+- Transactional emails (verification, password reset, invitations, operation
+  notices) are bilingual and use configured public URLs (`console.tikloud.org`).
+- Links use single-use/expiring tokens; avoid leaking account existence.
+- Email provider credentials are deployment secrets; bounce/complaint handling
+  is planned before production.
 
 ## Threat summary
 
 | Threat | Mitigation |
 |---|---|
-| Stolen session cookie | HttpOnly/Secure cookie, hashed server-side ID, rotation, expiry, logout invalidation |
-| Database snapshot leak | AEAD-encrypted credentials, hashed session IDs, tokens not persisted |
-| CSRF | Synchronizer tokens, Origin checks, SameSite=Lax |
-| XSS | Server-rendered escaping, strict CSP, no secret material in browser |
-| Credential stuffing | Login throttling, generic sign-in errors, audit of failed attempts |
-| SSRF through cloud registration | Admin-only registration, HTTPS validation, optional host allowlist, redirect controls |
-| Token leak to logs | Redacted secret types, tracing exclusions, canary tests |
-| Cross-project data exposure | Project-keyed cache predicates, project-switch session rotation, isolation tests |
-| Privilege escalation through console | No local RBAC mirror of OpenStack; every action checked by Keystone |
+| Credential stuffing/brute force | Rate limiting, generic errors, MFA later, breach-password checks, audit |
+| Session theft | HttpOnly/Secure `__Host-` cookie, hashed IDs, rotation, expiry, revocation |
+| CSRF/XSS | Synchronizer tokens, Origin checks, CSP, escaping, no secret data in browser |
+| Cross-tenant access | Tenant-scoped queries, control-plane enforcement, isolation tests |
+| Console compromise leading to infrastructure access | No OpenStack creds in Console, constrained control-plane auth, least privilege, audit |
+| Database/backup leak | Password hashing, hashed tokens/session IDs, encrypted service credentials, separated keys |
+| Invitation abuse | Expiring single-use tokens bound to target email, rate limits, audit |
+| Secret leak in logs/errors | Redaction by construction, canary tests, safe error mapping |
+| Malicious/compromised email link | Single-use expiring tokens, HTTPS, no sensitive data in query beyond token |
 
 ## Deferred security work
 
-- External identity provider login (OIDC/SAML) for the console itself.
-- Hardware-backed key management and automated envelope-key rotation.
-- Fine-grained local console roles beyond administrator/member.
-- Multi-factor authentication support beyond what Keystone offers.
+- Organization SSO, SCIM and domain verification.
+- MFA/passkeys and account recovery policy.
+- Staff impersonation/support access design (audited, ideally consent-based).
+- Billing/payment data security (PCI scope) when billing is designed.
+- Automated key rotation/envelope encryption via secret manager.
+- External penetration test and compliance audits before launch.

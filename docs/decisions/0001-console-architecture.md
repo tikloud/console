@@ -1,165 +1,106 @@
-# ADR 0001: Console architecture on Tokio, Axum, Topcoat and Toasty
+# ADR 0001: Ti Kloud Console architecture
 
-- **Status:** Proposed — design phase; subject to the compatibility spike
-- **Date:** 2026-12-19
+- **Status:** Proposed — supersedes the earlier generic OpenStack console design
+- **Date:** 2026-12-20
 
 ## Context
 
-The `tikloud` organization maintains Rust clients for OpenStack APIs. A
-Horizon-style console is needed for everyday project operations. The console
-must be Rust-based, use Tokio-team technologies (Axum, Topcoat, Toasty), remain
-safe to operate against real OpenStack credentials and not duplicate OpenStack's
-authority over resources and permissions.
+Ti Kloud is a managed PaaS cloud provider based in La Réunion. The Console at
+`console.tikloud.org` is the web application where customers manage their
+organizations, members, projects and PaaS resources. Customers authenticate
+with Ti Kloud accounts, not OpenStack/Keystone credentials.
 
-Key constraints:
-
-- OpenStack APIs are asynchronous and microversioned; generated low-level clients
-  expose large raw surfaces and flattened union types.
-- Topcoat is a young full-stack framework built on Axum and explicitly warns of
-  breaking changes. It solves server-rendered UI, not domain logic or
-  persistence.
-- Toasty is an async ORM with multiple database backends; SQLite and PostgreSQL
-  are the relevant targets here.
-- Browser clients must never hold Keystone tokens.
-- The console must display fresh-enough data without one OpenStack outage
-  blocking every page.
+The Console is not a Horizon clone. It must expose a customer-level product
+while the underlying platform uses OpenStack through the Rust client
+foundation. Product direction, tenancy and bilingual scope are recorded in
+[`tikloud/tikloud`](https://github.com/tikloud/tikloud#documentation).
 
 ## Decision
 
-### 1. Build a separate application repository
-
-Create `tikloud/console` as a separate application that consumes released
-OpenStack client crates. Do not embed the console in client SDK repositories or
-copy generated client code into it.
-
-### 2. Use one process with a framework-independent domain layer
-
-Use one Rust process with two crates:
-
-- **`console` (web):** Topcoat pages/components/assets and Axum `/api/v1` plus
-  operational routes, sharing middleware and application state.
-- **`console-core` (domain):** identity, clouds, encrypted vault, sessions,
-  inventory, operations, sync, audit and preferences. It depends on Toasty,
-  Tokio and OpenStack clients, but not on Topcoat or Axum.
-
-Both HTML and JSON interfaces call the same domain services. Topcoat is
-confined to the web crate so it can be upgraded or replaced without touching
-domain logic.
-
-### 3. Treat OpenStack as authoritative and Toasty as local state plus cache
-
-Store locally authoritative records (clouds, sessions, encrypted credentials,
-operations, audit, preferences) and a disposable projection of OpenStack
-inventory. Cache rows speed up reads and support filtering, but never authorize
-an action. Every mutation and permission-sensitive read still goes through the
-scoped OpenStack client.
-
-### 4. Keep secrets server-side
-
-Use Keystone for authentication and server-side sessions stored through Toasty.
-The browser receives an opaque HttpOnly cookie. Credentials needed for refresh
-are AEAD-encrypted with an externally supplied key; access tokens stay in
-process memory. CSRF/origin checks protect state-changing requests.
-
-### 5. Use Toasty-backed workers inside the Tokio runtime
-
-Run scheduler, sync, operation-polling and maintenance workers in the same
-process. Coordinate work through lease-based Toasty records rather than adding
-Redis or another queue for the first release. Keep the job interfaces separate
-so an external queue can be introduced if scale requires it.
-
-### 6. Start with five OpenStack services and grow as modules
-
-The first product slice covers Keystone, Nova, Glance, Neutron and Cinder, with
-Placement consumed indirectly. Each later service is an isolated module with
-its own client tag, routes, sync handler and actions.
-
-### 7. Pin the Tokio-team stack deliberately
-
-Pin exact Topcoat, Axum, Toasty, Tokio and client versions in the lockfile.
-Topcoat upgrades are intentional migrations with UI regression checks. The
-compatibility spike validates composition, session persistence, database
-portability and asset tooling before application code is committed to.
+1. **Separate customer product from infrastructure.** The Console calls a
+   Ti Kloud control-plane/platform API. Only the control plane holds OpenStack
+   service credentials and uses `openstack-core`/service clients. Browsers never
+   receive OpenStack tokens or credentials.
+2. **Ti Kloud accounts as the identity.** Sign-up/login/verification/password
+   reset/sessions belong to Ti Kloud. Keystone is internal infrastructure.
+   Organization SSO and MFA are later extensions.
+3. **Organization/project tenancy.** Model account → organization membership →
+   project → PaaS resources, with quotas, operations, audit and usage. Billing
+   is a later phase.
+4. **One Rust process with a framework-independent domain layer.**
+   - `console` web crate: Topcoat pages/components/assets + Axum `/api/v1`
+     Console BFF and operational endpoints.
+   - `console-core` domain crate: accounts/sessions, organizations, projects,
+     resources, operations, control-plane client, preferences, audit. No
+     Topcoat/Axum dependency.
+   - Toasty persistence (PostgreSQL production; SQLite dev/tests).
+   - Tokio tasks for email jobs, operation polling/refresh and cleanup.
+5. **Bilingual customer experience.** French default with English available;
+   UI, emails and customer-facing docs designed for both languages.
+6. **Control-plane boundary explicit.** Repo/deployment split is decided during
+   implementation; a first slice may co-locate control-plane modules behind a
+   dedicated API boundary, but UI never talks to OpenStack directly.
+7. **Billing deferred.** Design data space for usage/plans/invoices without
+   exposing payment or fake billing UI before a dedicated phase.
+8. **Compatibility spike first.** Validate Topcoat/Axum composition, Toasty
+   portability, sessions/CSRF/i18n, control-plane client and operation flow
+   before committing production code.
 
 ## Consequences
 
 ### Positive
 
-- One language, runtime and binary simplify deployment and operational
-  reasoning for Rust-standardized teams.
-- Topcoat provides server-rendered reactivity and assets without a separate
-  JavaScript build pipeline.
-- Axum supplies a conventional, middleware-friendly JSON/operational surface
-  and shares the same Tokio/Hyper/Tower foundations.
-- Toasty gives typed models and migrations for sessions, cache and jobs without
-  an external queue.
-- A framework-independent domain layer keeps security and business behavior
-  testable without rendering.
-- Existing typed clients centralize OpenStack auth, endpoint discovery and error
-  details.
+- Customer UX matches Ti Kloud's managed PaaS product rather than OpenStack
+  internals.
+- Ti Kloud accounts and control-plane authorization allow organization/project
+  tenancy and future SSO without exposing Keystone.
+- OpenStack service credentials stay in a restricted control-plane/vault
+  boundary.
+- Bilingual design and server-rendered Topcoat pages provide a consistent,
+  accessible experience.
+- Domain layer remains testable and independent of web framework churn.
 
 ### Negative and risks
 
-- Topcoat is experimental/pre-1.0; breaking changes and missing auth/background
-  job features must be absorbed in the web layer and console-core.
-- Dual database support (SQLite/PostgreSQL) requires portable models, queries
-  and migration tests; Toasty itself is still evolving.
-- A Rust console cannot reuse Horizon's Python plugins or Django ecosystem.
-- Caching introduces freshness, invalidation and reconciliation complexity;
-  incorrect invalidation could show stale state or hide upstream changes.
-- Background sync can add load to small OpenStack installations unless
-  concurrency and polling are bounded.
-- The single-process design couples web and worker scaling until workers are
-  split into separate entry points (future option).
+- Requires a control plane/platform API in addition to Console—more scope than
+  a thin OpenStack dashboard.
+- Identity ownership (Console vs external IdP vs control plane) must be decided;
+  dual writes between Console and control-plane databases are a risk to avoid.
+- Topcoat is pre-1.0/experimental and must be isolated/pinned.
+- Bilingual content doubles review work; incomplete translations are a product
+  defect.
+- Billing/legal/data-residency/compliance commitments require dedicated work
+  before launch.
 
 ### Mitigations
 
-- Compatibility spike gate before implementation.
-- Explicit freshness indicators, targeted refreshes and bounded polling.
-- AEAD vault, secret canary tests and security review before accepting real
+- Compatibility spike and documented control-plane API contract before UI
+  feature build-out.
+- One authoritative owner per entity; projections only where safe.
+- Tenant-isolation and secret-canary tests; security review before real
   credentials.
-- Generated clients stay behind intent-level adapters; adding facade methods to
-  client repos is preferred over duplicating authorization/URL logic.
-- Dependabot and CI cover format, lint, tests, migrations and docs; Topcoat
-  major upgrades are not auto-merged.
+- Product catalog/claims reviewed in both languages and recorded globally before
+  publication.
 
 ## Alternatives considered
 
-### Horizon plugin or Django application
-
-Rejected for this project because it would not provide a Rust-native stack or
-reuse the Rust clients. Horizon remains the reference for workflows and
-terminology.
-
-### Pure Axum API plus a separate SPA
-
-Rejected for the first release because it doubles the language/tooling surface
-and requires a JavaScript build and state synchronization layer. Topcoat's
-server-rendered model keeps views close to Rust handlers. An optional JSON API
-still exists for automation.
-
-### Embed the console in `openstack-rust`
-
-Rejected because client libraries should not depend on a web framework, ORM or
-UI components. Keeping the application separate lets consumers use clients
-without pulling in the console stack.
-
-### Use SQLite only
-
-Rejected for production multi-instance deployments. SQLite remains the local
-development and test default; PostgreSQL is the production target.
-
-### External job queue (Redis, etc.)
-
-Rejected initially to keep deployment small. The lease-based Toasty job model
-provides restart safety for the expected workload; the worker interface allows
-adding an external queue later.
+- **Generic Horizon-style OpenStack dashboard:** rejected; forces OpenStack
+  vocabulary/credentials on customers and does not model Ti Kloud
+  organizations/projects/PaaS.
+- **Direct browser-to-OpenStack with user Keystone tokens:** rejected; conflicts
+  with Ti Kloud accounts, token exposure and PaaS abstraction.
+- **Monolithic Console talking directly to OpenStack:** rejected for the target
+  architecture; control plane may start co-located but must remain a service
+  boundary so provisioning/credentials are not spread into UI code.
+- **Separate SPA + JSON API:** rejected for the first slice; Topcoat
+  server-rendered UI keeps one Rust toolchain and avoids duplicating state/auth.
 
 ## Follow-up decisions
 
-- Exact Topcoat/Axum composition mechanism.
-- Session middleware implementation details and CSRF token format.
-- Vault cipher and key-rotation workflow.
-- Toasty schema details and migration tooling.
-- API token model for automation.
-- Container packaging and deployment artifacts.
+- Control-plane repository/deployment boundary and API contract.
+- Identity implementation (owned accounts vs OIDC provider) and account/org/
+  project ownership split.
+- Launch PaaS catalog and first resource type(s).
+- Organization-to-OpenStack project/service-credential mapping.
+- Landing/Ti Kloud domain ownership, hosting and email provider.
+- Billing architecture (later phase).

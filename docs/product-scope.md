@@ -1,174 +1,181 @@
 # Product scope
 
-## Problem
+[Français](product-scope.fr.md) | **English**
 
-OpenStack exposes a large, service-by-service REST API with microversions,
-asynchronous operations, project scoping and service-specific error shapes.
-Horizon provides a dashboard, but teams standardizing on Rust for operational
-software need a console that shares their runtime, deployment model and typed
-client libraries.
+## Purpose
 
-`console` should make common project and operator tasks fast and legible while
-remaining honest about OpenStack semantics: actions are asynchronous, failures
-carry request IDs, and permissions are decided by OpenStack.
+`console.tikloud.org` is the Ti Kloud customer web application. Ti Kloud is a
+managed PaaS cloud provider based in La Réunion. The Console is where customers
+manage their **organizations, members, projects and PaaS resources** without
+having to understand or operate OpenStack.
+
+This document describes the Console product and its boundaries. Global Ti Kloud
+product context, tenancy and security goals are in
+[`tikloud/tikloud`](https://github.com/tikloud/tikloud#documentation).
+
+## Product status
+
+Design phase only. No Console code, deployment or public website exists yet.
+The managed PaaS launch catalog, pricing, plans and availability are not
+announced. Billing is a later phase.
 
 ## Users
 
 | User | Needs |
 |---|---|
-| **Project member** | See the project's servers, images, volumes and networks; create and manage their own resources |
-| **Project operator** | Investigate failures, follow asynchronous operations, inspect quotas and refresh stale data |
-| **Cloud administrator** | Register clouds, choose region/interface defaults, manage console access and review audit history |
+| **Ti Kloud account holder** | Sign up, verify email, sign in securely, manage profile/security/language and switch organizations |
+| **Organization owner** | Create the organization, manage owners/admins/members, create projects and control organization settings; billing later |
+| **Organization admin** | Invite/manage members, manage projects and project access, see organization activity |
+| **Project maintainer** | Manage project members, quotas/resources, deployments and operations |
+| **Project developer** | Deploy and operate applications/databases allowed by role, follow operations and logs/errors |
+| **Project viewer / stakeholder** | Read project overview, resources, usage and operation status without changing them |
+| **Billing role (later)** | View invoices, payment methods and usage for the organization |
 
-Local console accounts are not a second identity system. Identity, roles and
-project membership come from Keystone. Local data is limited to console
-preferences, cloud registration, sessions and operational records.
+A person can belong to multiple organizations and switch between them. Roles
+are enforced server-side by the control plane; the UI only reflects
+availability.
 
-## Product principles
+## Core workflows
 
-1. **OpenStack is authoritative.** Every permission check, quota decision and
-   lifecycle transition is made by OpenStack. Cached data never grants access.
-2. **Say what is happening.** Asynchronous work is shown as an operation with a
-   durable state, not as a spinner that disappears.
-3. **Failures are actionable.** Show the OpenStack message, HTTP status,
-   request ID and affected resource; never expose credentials or raw tokens.
-4. **Server-rendered first.** Pages work without a client-side build pipeline;
-   interactivity should degrade to normal forms and navigation.
-5. **One path for every action.** Topcoat pages and Axum JSON endpoints call the
-   same domain services and apply the same validation and audit rules.
-6. **Cloud isolation is structural.** Every query and command carries an
-   explicit cloud and project scope; there is no implicit "current cloud" in the
-   data layer.
-7. **Secrets are liabilities.** Store the minimum needed to refresh a session,
-   encrypt it, redact it and delete it when no longer needed.
+### 1. Account and onboarding
 
-## First release: OpenStack 2026.2
+- Create a Ti Kloud account with email/password (email verification required).
+- Sign in, sign out, reset password, change password; MFA and organization SSO
+  are later phases.
+- Choose language (`fr` default, `en`) and regional preferences.
+- After sign-up: create an organization, accept an invitation, or land on an
+  organization/project picker if already a member.
 
-The first slice targets the OpenStack **2026.2 (Hibiscus)** release and the
-corresponding Rust client versions recorded in
-[`tikloud/openstack-rust`](https://github.com/tikloud/openstack-rust). It uses:
+### 2. Organizations and members
 
-- Keystone for login, scoping and the service catalog;
-- Nova for servers and flavors;
-- Glance for images;
-- Neutron for networks, subnets and routers;
-- Cinder for volumes and snapshots;
-- Placement indirectly through Nova and quota summaries.
+- Create an organization (name, slug), view organizations, switch active
+  organization.
+- Invite members by email with an organization role and optional project access.
+- Accept/decline invitations; resend/revoke pending invitations before expiry.
+- View/change/remove members and roles; transfer ownership; leave organization.
+- Organization settings: name/slug, locale defaults, danger zone.
+- Organization activity/audit visible according to role.
 
-## MVP capabilities
+### 3. Projects
 
-### Accounts and clouds
+- Create a project inside the active organization (name, slug, description).
+- Switch project; view project overview and recent operations.
+- Manage project members/access roles.
+- View quotas and usage summaries; request quota increases (workflow later or
+  contact support initially).
+- Delete project with explicit confirmation and async cleanup.
 
-- Register one or more OpenStack clouds with a display name, auth URL,
-  interface (public/internal/admin), default region and optional CA bundle.
-- Sign in with Keystone username/password and select an authorized project or
-  domain scope.
-- Switch project scope without changing the local console session.
-- Sign out and invalidate the local session and cached credentials.
-- Support application credentials as a second authentication method after the
-  password flow is stable.
+### 4. Managed PaaS resources
 
-### Inventory
+The launch catalog is being defined. The Console is designed around intent-level
+PaaS resources, with candidate types:
 
-- Dashboard with counts and selected quota/usage summaries for the active
-  project.
-- Paginated, filterable lists and detail pages for:
-  - servers, flavors and key pairs;
-  - images and image visibility;
-  - networks, subnets and routers;
-  - volumes, snapshots and volume types.
-- Show whether displayed data is fresh, refreshing or stale, and offer a manual
-  refresh.
-- Surface OpenStack request IDs for failed refreshes.
+- **Applications/containers** — deploy from a supported source/configuration,
+  view releases/status/domains, restart/stop/delete, inspect operation history.
+- **Managed databases** — create an engine instance, view connection
+  information, status and plan; lifecycle actions supported by the chosen
+  service.
 
-### Actions
+Before implementation, each catalog entry must be approved with limits, plans,
+backup behavior, supported versions and pricing/availability (or “not priced
+yet”). Raw OpenStack resources (flavors, images, networks, volumes, key pairs)
+are not primary Console objects.
 
-| Service | Actions in MVP |
-|---|---|
-| Nova | Create server, start, stop, reboot (soft/hard), delete |
-| Glance | Create image from URL or upload, update visibility, delete |
-| Neutron | Create/delete network, create/delete subnet, create/delete router |
-| Cinder | Create volume, attach/detach volume, delete volume |
+### 5. Operations
 
-Every action must:
+- Every long-running action creates an operation with state, target, actor,
+  timestamps, timeline, sanitized errors and request/operation IDs.
+- Customers can list operations for a project, filter by status/resource and see
+  details.
+- Failed operations explain what failed and what to do next; they never expose
+  credentials or raw provider bodies.
 
-1. ask for confirmation when destructive or difficult to reverse;
-2. submit through the typed OpenStack client with project scope;
-3. create an operation record with actor, target, request ID and timestamps;
-4. mark affected cached resources as transitional and refresh them on a
-   short-interval schedule;
-5. report completion or failure on the operation page and in the resource view.
+### 6. Usage and quotas
 
-### Operational visibility
+- Show project quota consumption and current limits in understandable units.
+- Usage records are designed to feed a later billing phase; during MVP they may
+  be display-only/estimated and must be labelled accordingly.
+- No pricing or invoice claims until billing exists.
 
-- Operation history and audit log for the active cloud/project.
-- Health/readiness endpoints for deployment checks.
-- Structured, redacted request and worker logs.
+### 7. Billing (later phase)
 
-### Explicitly not in the first release
+When designed: plans/subscriptions, payment methods, invoices, usage-based
+charges, billing contacts and notifications. Until then, the Console must not
+show fake billing pages, “free forever” promises or payment forms. An
+organization may be onboarded manually by Ti Kloud staff before self-service
+billing exists.
 
-- Creating or editing Keystone users, projects, roles or role assignments.
-- Managing service endpoints or policy files.
+## First release scope
+
+### Included
+
+- Ti Kloud account sign-up/login/logout, email verification, password reset and
+  locale switching.
+- Organization create/switch, members, invitations and roles.
+- Project create/switch, project members/access, overview, quotas/usage display
+  and operations.
+- First approved managed PaaS resource type(s) with create/read/lifecycle
+  actions and operation tracking.
+- French/English UI and transactional emails.
+- Audit/history views appropriate to role.
+- Responsive, accessible, server-rendered pages with progressive enhancement.
+
+### Not included
+
+- Billing/payment/invoices (later phase).
+- Organization SSO/SAML/OIDC and SCIM provisioning (later phase).
+- A general raw OpenStack dashboard or Keystone credential login.
+- Infrastructure user management (domains, projects, roles and policies inside
+  Keystone).
 - Horizon plugin compatibility.
-- Billing, metering or chargeback.
-- Object browser functionality for Swift.
-- Full administrative inventory across all projects.
-- Real-time collaborative editing or WebSocket event streams from OpenStack.
+- Creating arbitrary infrastructure resources (routers, volumes, flavors) as
+  primary product features.
+- Public API token management for Ti Kloud automation (future platform API).
+- Multi-region selection before additional regions exist.
+- Real-time collaborative editing.
 
-## Later modules
+## Principles
 
-Each later service is a module with its own routes, sync handler and typed
-actions, activated only when its client is pinned and its spec is supported:
+1. **Customer intent over infrastructure vocabulary.** Use Ti Kloud terms
+   (organization, project, application, database, operation, quota) and translate
+   technical states into clear labels.
+2. **OpenStack stays behind the platform.** Console calls the control plane; no
+   OpenStack tokens/credentials in browsers or browser-visible requests.
+3. **French-first bilingual.** French is the default experience; English is
+   available everywhere customer-facing. No screen/email is shipped in one
+   language only.
+4. **Honest status.** `planned` / `beta` capabilities are labelled; operations
+   show real state and failures.
+5. **Least privilege and explicit tenancy.** Every page/action is scoped to one
+   organization/project and checked by the backend.
+6. **Simple first.** Server-rendered workflows with forms and clear navigation
+   before rich interactivity. Forms/links work without JavaScript where
+   practical.
+7. **Accessible and fast.** WCAG 2.2 AA and documented performance budgets are
+   part of done.
 
-- Octavia — load balancers, listeners, pools, members and health monitors.
-- Ironic — bare-metal nodes, ports and provisioning states.
-- Designate — zones and recordsets.
-- Manila — shares, share networks and access rules.
-- Barbican — secrets and containers, with careful handling of secret values.
-- Magnum — cluster templates and clusters.
-- Cyborg — accelerator requests and device profiles.
-- Swift — container/object browser with streaming uploads and downloads.
+## Success criteria for the first Console release
 
-Placement resource-provider views are also a later operator feature.
+- A new user can sign up, verify email, create an organization, create a project
+  and invite a member using the Console in French or English.
+- Role enforcement is visible and tested: viewer cannot mutate, developer cannot
+  manage organization members, last owner cannot be removed.
+- An authorized user can provision and follow the lifecycle of the first PaaS
+  resource, with correct pending/succeeded/failed states and request IDs.
+- Cross-organization/project access attempts are denied and tested.
+- Sessions, CSRF, password reset and secret handling pass security review.
+- All customer-facing strings/emails are available in French and English.
+- No unverified billing, SLA, certification or availability claims appear.
 
-## Non-goals
+## Open product decisions
 
-- **Not an OpenStack control plane.** The console does not implement Nova,
-  Neutron, Keystone or any other OpenStack API, scheduler, database or driver.
-- **Not a generic workflow engine.** Operations are tracked OpenStack requests,
-  not arbitrary DAGs.
-- **Not an Infrastructure-as-Code replacement.** It complements Terraform,
-  OpenTofu, Heat and CLI tools; it does not own desired-state reconciliation.
-- **Not a monitoring system.** Health information is limited to resource state
-  and request outcomes available from OpenStack APIs.
-- **Not a multi-tenant local authorization system.** Local console roles are
-  limited to who may register/manage cloud connections; resource permissions
-  remain in Keystone.
-
-## Success criteria for the first release
-
-- A user can sign in to a configured cloud, switch projects and sign out without
-  exposing tokens or credentials to the browser.
-- A project's core inventory is visible from cache, refreshes automatically and
-  can be refreshed on demand.
-- Every MVP action is available from Topcoat and the JSON API through one domain
-  path, records an auditable operation and reflects its final state.
-- A failed OpenStack request displays a useful message and request ID without
-  leaking secrets.
-- Mock-based integration tests cover login/logout, cache sync, every action and
-  failure paths; live-cloud testing is opt-in.
-- The application can be deployed as a single process with PostgreSQL and an
-  explicit encryption-key configuration.
-
-## Constraints
-
-- Topcoat is pre-1.0 and may introduce breaking changes; the UI layer must be
-  replaceable without rewriting the domain layer.
-- Toasty behavior varies by database driver; portable queries and migrations
-  must be verified on SQLite and PostgreSQL.
-- OpenStack deployments differ in enabled extensions, microversions and network
-  policy; the console must degrade gracefully when an optional feature is
-  unavailable.
-- The generated clients flatten some OpenStack union types. The console's
-  high-level services must expose intent-level methods instead of leaking raw
-  generated models into views.
+- Exact launch PaaS resource types, names and configuration flows.
+- Role names/permission matrix (see global tenancy doc).
+- Whether organization admins are implicit project maintainers.
+- Quota units and request-increase process.
+- Invitation expiry and domain-capture rules.
+- Account/email provider and transactional email service.
+- Support/contact access inside Console and whether staff impersonation/view
+  exists (must be audited, never silent).
+- What usage data is shown before billing exists.
+- Legal links (terms, privacy, DPA) and signup consent language.
