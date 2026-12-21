@@ -1,5 +1,11 @@
 # Deployment
 
+> **Milestone 1 implementation note.** This document describes the target
+> deployment. The current development application is not deployed. It uses
+> an in-memory session store, Toasty schema push instead of migrations, a file
+> email sink and a development bot check; these must be replaced before
+> production. Production cookie settings require HTTPS (`CONSOLE_COOKIE_SECURE=true`).
+
 ## Status
 
 Design documentation only. No container, Helm chart, systemd unit, migration

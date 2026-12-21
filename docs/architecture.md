@@ -1,5 +1,13 @@
 # Architecture
 
+> **Milestone 1 implementation note.** The running Topcoat application
+> currently authenticates users directly against Keystone using the tikloud
+> `openstack-keystone` client, and keeps Toasty/PostgreSQL tables for sign-up
+> provisioning state and PaaS-user ↔ Keystone mappings. This intentionally
+> supersedes the API-only boundary below for this milestone. The Axum REST API
+> split remains the long-term target and will replace the direct Keystone
+> integration once that service exists.
+
 ## Status
 
 Design phase. This document describes the planned Console at

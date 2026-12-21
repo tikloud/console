@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: console
+      POSTGRES_PASSWORD: console
+      POSTGRES_DB: console
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - console-postgres:/var/lib/postgresql/data
+
+volumes:
+  console-postgres:

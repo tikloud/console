@@ -3,10 +3,12 @@
 **`console.tikloud.org`** is the planned Ti Kloud web application where
 customers manage their **organizations, members, projects and PaaS resources**.
 
-> **Status: design phase.** This repository contains documentation only. There
-> is no Console code, database schema, build configuration, deployment or public
-> Console website yet. The design must pass the compatibility spike described
-> in [`docs/development.md`](docs/development.md) before implementation starts.
+> **Status: milestone 1 implementation.** The repository now contains a Topcoat
+> application with Keystone password sign-in, in-memory browser sessions and a
+> PostgreSQL-backed asynchronous sign-up/provisioning flow. The application is
+> not deployed publicly and several production concerns (persistent sessions,
+> a real email provider, a real bot-check provider and checked-in migrations)
+> remain outstanding. See [Development](#development) below.
 
 ## Product context
 
@@ -74,6 +76,89 @@ the Console web app and the REST API contract it consumes.
 
 See [`docs/architecture.md`](docs/architecture.md).
 
+## Development
+
+The current authentication milestone intentionally differs from the original
+API-only design: Topcoat currently talks to Keystone directly using the
+[tikloud `openstack-keystone` client](https://github.com/tikloud/openstack-keystone-rs)
+for sign-in and admin provisioning, and owns a Toasty/PostgreSQL database for
+sign-up state and PaaS-user ↔ Keystone mappings. No customer passwords or
+password hashes are stored there. The original Axum control-plane split remains
+the long-term target.
+
+### Prerequisites
+
+- Rust 1.100.1 (pinned by `rust-toolchain.toml`)
+- The Topcoat CLI 0.12.1 (`cargo install topcoat-cli`) and Tailwind assets
+- PostgreSQL 17 (for example `docker compose up -d postgres`)
+- An SSH alias for the devstack host and its admin cloud credentials
+
+### Run locally against devstack
+
+```sh
+cp .env.example .env.local
+# Fill CONSOLE_PROVISIONER_* from the devstack admin cloud in /etc/openstack/clouds.yaml.
+# Keep .env.local untracked; never commit credentials.
+
+# Forward devstack's HTTP endpoint (Keystone lives at /identity).
+ssh -N -L 127.0.0.1:8080:127.0.0.1:80 devstack
+
+# In another terminal, bundle Tailwind and start the dev server:
+topcoat dev
+```
+
+Open <http://127.0.0.1:3000>. On first start the development bootstrap creates
+the four Toasty tables (`paas_users`, `email_verifications`, `signups`,
+`user_domains`). Verification emails are written to `.dev/outbox/*.eml`; open
+the latest message to follow the verification link.
+
+For a manual run without `topcoat dev`:
+
+```sh
+topcoat asset bundle
+cargo run
+```
+
+### What the milestone implements
+
+- Sign-up with email only: after verification and password collection, one
+  default domain is reserved per account and named from the email local part
+  without a random suffix (`alice.smith+prod@example.org` → display name
+  `alice.smith+prod`, Keystone domain name `alice-smith-prod`). Provisioning
+  creates the domain, user, default project and roles (`manager` on the
+  domain, `member` on the project) asynchronously. The default project is
+  derived from the same display name, so `alice.smith+prod` gets the project
+  `alice-smith-prod`; additional domains also use their display-name slug for
+  both the Keystone domain name and first project. Domain names are checked
+  for conflicts before creation, and each domain description carries a
+  signup marker so a retry never adopts another tenant's same-named domain.
+- Idempotent, resumable provisioning states in PostgreSQL, reverse
+  compensation on permanent failure, a password re-entry path if the process
+  stops before the Keystone user is created, and a retry action for failed,
+  fully compensated signups that reuses the same reservation.
+- Default-domain sign-in at `/signin` with email, password and optional
+  project: the server resolves the account's active initial domain, so its
+  generated Keystone name does not need to be typed. `/signin/domain` keeps the
+  full username, password and user-domain form for additional domains.
+  Unscoped sessions can list projects and return to the appropriate sign-in
+  form to choose one.
+- In-memory server-side sessions keyed by a hashed opaque cookie token;
+  token-expiry and idle timeouts, periodic sweep and logout.
+- Protected proof page showing user, domain, scope, token roles and expiry.
+- Signed-in “Create another domain” action reusing the provisioner and domain
+  cap.
+
+Passwords are never persisted: they are used for the Keystone request in
+memory and dropped. In-memory sessions are lost on restart by design.
+
+### Development checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
 ## Documentation
 
 | Document | Contents |
@@ -98,9 +183,10 @@ See [`docs/architecture.md`](docs/architecture.md).
 
 ## Not in this repository yet
 
-- Rust source, `Cargo.toml`, migrations, generated assets
-- Control-plane implementation
-- Billing/payment integrations
+- Checked-in database migrations (development currently uses Toasty schema push)
+- Persistent/shared session storage, a production email provider and a
+  production bot-check provider
+- Magnum clusters, application credentials, quotas/limits and billing
 - CI, Dependabot, deployment configuration or DNS
 
 ## License

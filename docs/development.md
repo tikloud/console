@@ -1,12 +1,20 @@
 # Development
 
+> **Milestone 1 implementation note.** The repository now contains the Topcoat
+> application at its root (`Cargo.toml`, `src/`, `build.rs`, `styles.css`).
+> It implements Keystone sign-up/provisioning and password sign-in directly,
+> with Toasty/PostgreSQL for sign-up and mapping state and an in-memory session
+> store. Run instructions and current limits are in the root `README.md`.
+> The workspace layout below remains the target when the Axum API split is
+> introduced.
+
 ## Current state
 
-Design documentation only. There is no Cargo workspace, Rust code, migration,
-generated asset, CI workflow or deployment configuration. The first
-implementation tasks are separate compatibility spikes for the **Topcoat web
-app** (this repository) and the **Axum REST API services** (separate API
-repository, name TBD).
+Milestone 1 authentication scaffolding exists. There is not yet an Axum REST
+API repository, checked-in migration set, CI workflow, Dependabot or deployment
+configuration. The Topcoat app currently talks to Keystone through the tikloud
+Rust client; moving that integration behind the Axum API remains the next
+architectural step.
 
 The Console is the Ti Kloud customer Topcoat web application at
 `console.tikloud.org`, not a generic OpenStack dashboard. Product context is in

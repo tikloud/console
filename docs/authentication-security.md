@@ -1,5 +1,12 @@
 # Authentication and security
 
+> **Milestone 1 implementation note.** For the current milestone the Topcoat
+> app authenticates users directly against Keystone with username, password
+> and user domain, and holds the Keystone token only in an in-memory
+> server-side session. The target boundary in this document (Ti Kloud accounts
+> via Axum, no Keystone credentials for customers) still applies to production
+> and supersedes this temporary direct flow.
+
 ## Architecture boundary
 
 - **Topcoat (Console web app, `console.tikloud.org`)** owns the browser
